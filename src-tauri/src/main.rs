@@ -110,16 +110,21 @@ fn main() {
     let settings_manager = SettingsManager::new();
 
     #[cfg(windows)]
-    // Sync autostart registry key on manual startup to repair any profile desyncs.
-    // Only touches the standard user Run key — no scheduled tasks, no HKLM writes.
+    // Sync autostart on manual startup:
+    // • Verify the standard Run key matches the current exe path.
+    // • If the elevated Task Scheduler entry is missing and autostart is ON,
+    //   re-create it once (covers upgrades / reinstalls).
+    // • If autostart is OFF but the task still exists, clean it up.
     {
         use std::os::windows::process::CommandExt;
 
         let is_autostart_launch = std::env::args().any(|arg| arg == "--autostart");
         if !is_autostart_launch {
+            let exe_path = std::env::current_exe().unwrap_or_default();
+            let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
+
             if settings_manager.settings.ui.auto_start {
-                let exe_path = std::env::current_exe().unwrap_or_default();
-                let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
+                // Ensure Run key points to the current exe
                 if let Ok(hkcu) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
                     .open_subkey_with_flags(
                         r"Software\Microsoft\Windows\CurrentVersion\Run",
@@ -128,7 +133,31 @@ fn main() {
                 {
                     let _ = hkcu.set_value("Vxray", &exe_str);
                 }
+
+                // Check if the elevated scheduled task exists; if not, create it
+                // (handles reinstalls or upgrades that changed the exe path).
+                let task_check = std::process::Command::new("schtasks")
+                    .args(&["/Query", "/TN", "VxrayAutoStart"])
+                    .creation_flags(0x08000000)
+                    .output();
+                let task_missing = task_check
+                    .as_ref()
+                    .map(|o| !o.status.success())
+                    .unwrap_or(true);
+                if task_missing {
+                    let _ = std::process::Command::new("schtasks")
+                        .args(&[
+                            "/Create", "/F",
+                            "/SC", "ONLOGON",
+                            "/TN", "VxrayAutoStart",
+                            "/TR", &exe_str,
+                            "/RL", "HIGHEST",
+                        ])
+                        .creation_flags(0x08000000)
+                        .output();
+                }
             } else {
+                // Autostart is OFF — clean up both mechanisms
                 if let Ok(hkcu) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
                     .open_subkey_with_flags(
                         r"Software\Microsoft\Windows\CurrentVersion\Run",
@@ -137,15 +166,12 @@ fn main() {
                 {
                     let _ = hkcu.delete_value("Vxray");
                 }
-            }
 
-            // One-time cleanup: remove the legacy VxrayAutoStart scheduled task if it
-            // still exists from an older version. This purges the aggressive TaskCache
-            // registry subkeys that antivirus engines flag.
-            let _ = std::process::Command::new("schtasks")
-                .args(&["/Delete", "/F", "/TN", "VxrayAutoStart"])
-                .creation_flags(0x08000000)
-                .output();
+                let _ = std::process::Command::new("schtasks")
+                    .args(&["/Delete", "/F", "/TN", "VxrayAutoStart"])
+                    .creation_flags(0x08000000)
+                    .output();
+            }
         }
     }
 

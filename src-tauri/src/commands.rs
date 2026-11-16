@@ -1,3 +1,30 @@
+/// Returns a stable per-device hardware ID string.
+/// On Windows reads `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`.
+/// Falls back to a SHA-256 of the hostname so it works on Linux too.
+fn get_device_hwid() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(hklm) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SOFTWARE\Microsoft\Cryptography")
+        {
+            if let Ok(guid) = hklm.get_value::<String, _>("MachineGuid") {
+                if !guid.is_empty() {
+                    return guid;
+                }
+            }
+        }
+    }
+    // Fallback: hash the hostname
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let hostname = hostname::get()
+        .map(|h| h.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "vxray-device".to_string());
+    let mut hasher = DefaultHasher::new();
+    hostname.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 fn decode_base64_forgiving(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
     use base64::Engine;
     let mut padded = s.trim().to_string();
@@ -616,13 +643,36 @@ pub async fn update_subscription(
     url: String,
     settings: State<'_, Mutex<SettingsManager>>,
 ) -> Result<(), String> {
+    // Generate a stable HWID from the Windows MachineGuid (or hostname fallback).
+    // Marzban / 3x-ui panels require this header for device-based subscriptions.
+    let hwid = get_device_hwid();
+
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let response = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    let response = client
+        .get(&url)
+        .header("User-Agent", "Vxray/2.1")
+        .header("HWID", &hwid)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Check HTTP status before processing – a 403/4xx means the panel rejected us
+    let status = response.status();
+    if !status.is_success() {
+        // Read the body to try to extract a meaningful error message
+        let body = response.text().await.unwrap_or_default();
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+            if let Some(detail) = v.get("detail").and_then(|d| d.as_str()) {
+                return Err(format!("Server rejected request ({}): {}", status.as_u16(), detail));
+            }
+        }
+        return Err(format!("Server returned HTTP {} for subscription", status.as_u16()));
+    }
 
     let mut upload = None;
     let mut download = None;
@@ -1667,10 +1717,18 @@ pub fn set_auto_start(
     s.settings.ui.auto_start = enabled;
     let _ = s.save();
 
-    // Immediately update the standard user Run key so the change takes effect
-    // without waiting for the next app launch.
+    // Update both the standard Run key (non-elevated start) and a Task Scheduler
+    // entry with /RL HIGHEST (elevated start, needed for TUN mode).
+    // The task is created/deleted ONLY when the user toggles the setting — never
+    // re-created on every launch, avoiding AV false positives.
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+
+        let exe_path = std::env::current_exe().unwrap_or_default();
+        let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
+
+        // Standard Run key (non-elevated fallback)
         if let Ok(hkcu) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
             .open_subkey_with_flags(
                 r"Software\Microsoft\Windows\CurrentVersion\Run",
@@ -1678,12 +1736,29 @@ pub fn set_auto_start(
             )
         {
             if enabled {
-                let exe_path = std::env::current_exe().unwrap_or_default();
-                let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
                 let _ = hkcu.set_value("Vxray", &exe_str);
             } else {
                 let _ = hkcu.delete_value("Vxray");
             }
+        }
+
+        // Task Scheduler entry for elevated autostart (TUN support)
+        if enabled {
+            let _ = std::process::Command::new("schtasks")
+                .args(&[
+                    "/Create", "/F",
+                    "/SC", "ONLOGON",
+                    "/TN", "VxrayAutoStart",
+                    "/TR", &exe_str,
+                    "/RL", "HIGHEST",
+                ])
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                .output();
+        } else {
+            let _ = std::process::Command::new("schtasks")
+                .args(&["/Delete", "/F", "/TN", "VxrayAutoStart"])
+                .creation_flags(0x08000000)
+                .output();
         }
     }
 

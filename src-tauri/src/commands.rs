@@ -88,12 +88,16 @@ pub fn add_live_traffic(
     link: String,
     group: Option<String>,
     speed: u64,
+    upload: Option<u64>,
     date: String,
     settings: tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
 ) -> Result<serde_json::Value, String> {
     let mut s = settings.lock().unwrap();
-    let mut server_total = 0;
+    let up = upload.unwrap_or(0);
+    let server_total;
+    let server_upload;
     let mut group_total = 0;
+    let mut group_upload = 0;
     
     // Add to specific server link
     {
@@ -103,7 +107,9 @@ pub fn add_live_traffic(
             .entry(link)
             .or_insert_with(crate::core::settings::ServerStats::default);
         stat.total_used += speed;
+        stat.total_upload += up;
         server_total = stat.total_used;
+        server_upload = stat.total_upload;
         let daily = stat.daily_usage.entry(date.clone()).or_insert(0);
         *daily += speed;
         stat.usage_history.clear();
@@ -117,19 +123,24 @@ pub fn add_live_traffic(
             .entry(g)
             .or_insert_with(crate::core::settings::ServerStats::default);
         stat.total_used += speed;
+        stat.total_upload += up;
         group_total = stat.total_used;
+        group_upload = stat.total_upload;
         let daily = stat.daily_usage.entry(date).or_insert(0);
         *daily += speed;
         stat.usage_history.clear();
     }
 
     if speed > 0 {
-        let _ = s.save();
+        // Flush stats.json at most once every 15s and keep settings.json untouched.
+        s.mark_stats_dirty_and_maybe_save();
     }
     
     Ok(serde_json::json!({
         "server_total": server_total,
-        "group_total": group_total
+        "server_upload": server_upload,
+        "group_total": group_total,
+        "group_upload": group_upload
     }))
 }
 
@@ -564,6 +575,7 @@ pub fn edit_server(
     }
     
     let _ = s.save();
+    let _ = s.save_stats();
 }
 
 #[tauri::command]
@@ -624,6 +636,7 @@ pub fn edit_subscription(
         }
 
         s.save().map_err(|e| e.to_string())?;
+        let _ = s.save_stats();
         Ok(())
     } else {
         if let Some(group) = s.settings.servers.get_mut(&url) {
@@ -644,8 +657,15 @@ pub async fn update_subscription(
     settings: State<'_, Mutex<SettingsManager>>,
 ) -> Result<(), String> {
     // Generate a stable HWID from the Windows MachineGuid (or hostname fallback).
-    // Marzban / 3x-ui panels require this header for device-based subscriptions.
+    // Remnawave / Marzban / 3x-ui panels require the `x-hwid` header for device-based subscriptions.
     let hwid = get_device_hwid();
+    let device_os = if cfg!(target_os = "windows") {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Linux"
+    };
 
     let client = Client::builder()
         .no_proxy()
@@ -656,7 +676,9 @@ pub async fn update_subscription(
     let response = client
         .get(&url)
         .header("User-Agent", "Vxray/2.1")
-        .header("HWID", &hwid)
+        .header("x-hwid", &hwid)
+        .header("x-device-os", device_os)
+        .header("x-device-model", "Desktop")
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -1154,10 +1176,17 @@ pub async fn connect(
 }
 
 #[tauri::command]
-pub async fn disconnect(core: State<'_, Mutex<CoreManager>>) -> Result<(), String> {
+pub async fn disconnect(
+    core: State<'_, Mutex<CoreManager>>,
+    settings: State<'_, Mutex<SettingsManager>>,
+) -> Result<(), String> {
+    if let Ok(s) = settings.lock() {
+        s.flush_stats_if_dirty();
+    }
     let (core_p, tracker_p, tun_p) = {
         let mut c = core.lock().unwrap();
         c.clear_proxy_if(true);
+        c.clear_server_host_route();
         (
             c.take_core_process(),
             c.take_tracker_process(),
@@ -1175,10 +1204,10 @@ pub async fn disconnect(core: State<'_, Mutex<CoreManager>>) -> Result<(), Strin
             let _ = p.wait();
         }
         if let Some(mut p) = tun_p {
-            std::thread::spawn(move || {
-                let _ = p.kill();
-                let _ = p.wait();
-            });
+            let _ = p.kill();
+            let _ = p.wait();
+            // Wait for Wintun kernel adapter teardown so an immediate reconnect does not collide.
+            std::thread::sleep(std::time::Duration::from_millis(150));
         }
     })
     .await;
@@ -1457,11 +1486,14 @@ pub async fn test_all_latency(
         tasks.push(task);
     }
 
+    let xray_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     for link in xray_links {
         let l = link.clone();
         let bd = bin_dir.clone();
         let dd = data_dir.clone();
+        let sem = xray_sem.clone();
         let task = tokio::spawn(async move {
+            let _permit = sem.acquire().await.ok();
             if CANCEL_TESTS.load(std::sync::atomic::Ordering::SeqCst) {
                 return (l, -1);
             }
@@ -1472,6 +1504,7 @@ pub async fn test_all_latency(
     }
 
     let mut results = serde_json::Map::new();
+    let mut stats_updated = false;
     for task in tasks {
         if let Ok((link, latency)) = task.await {
             results.insert(link.clone(), serde_json::json!(latency));
@@ -1486,9 +1519,12 @@ pub async fn test_all_latency(
                 if stat.ping_history.len() > 30 {
                     stat.ping_history.remove(0);
                 }
-                let _ = s.save();
+                stats_updated = true;
             }
         }
+    }
+    if stats_updated {
+        let _ = settings.lock().unwrap().save_stats();
     }
 
     {
@@ -1540,7 +1576,7 @@ pub async fn test_single_latency(
         if stat.ping_history.len() > 30 {
             stat.ping_history.remove(0);
         }
-        let _ = s.save();
+        s.mark_stats_dirty_and_maybe_save();
         Ok(lat)
     } else {
         Err("Ping failed".to_string())
@@ -1566,7 +1602,7 @@ pub async fn get_live_ping(
         if stat.ping_history.len() > 50 {
             stat.ping_history.remove(0);
         }
-        let _ = s.save();
+        s.mark_stats_dirty_and_maybe_save();
         Ok(lat)
     } else {
         {
@@ -1708,59 +1744,83 @@ pub fn set_auto_reconnect(
     Ok(())
 }
 
+/// Synchronizes Windows startup registration using the standard user `Run` key only.
+/// Cleans up any legacy `VxrayAutoStart` scheduled task if present so we avoid
+/// TaskCache registry bloat, battery-mode blocks, and dual-launch races.
+#[cfg(windows)]
+pub fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|e| format!("Failed to open Windows Run registry key: {}", e))?;
+
+    if enabled {
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve executable path: {}", e))?;
+        let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
+        run_key
+            .set_value("Vxray", &exe_str)
+            .map_err(|e| format!("Failed to write Windows Run entry: {}", e))?;
+
+        // If Task Manager previously marked Vxray disabled in StartupApproved\Run,
+        // re-approve it cleanly when the user enables Start with Windows.
+        if let Ok(approved) = hkcu.open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+            KEY_READ | KEY_SET_VALUE,
+        ) {
+            if let Ok(raw) = approved.get_raw_value("Vxray") {
+                if raw.bytes.first().copied() != Some(2) {
+                    let enabled_bytes: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                    let val = winreg::RegValue {
+                        bytes: enabled_bytes.to_vec(),
+                        vtype: REG_BINARY,
+                    };
+                    let _ = approved.set_raw_value("Vxray", &val);
+                }
+            }
+        }
+    } else {
+        match run_key.delete_value("Vxray") {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Failed to remove Windows Run entry: {}", e)),
+        }
+    }
+
+    // One-time cleanup of the legacy scheduled task only if TaskCache still records it.
+    let legacy_task_exists = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\VxrayAutoStart")
+        .is_ok();
+    if legacy_task_exists {
+        let _ = std::process::Command::new("schtasks")
+            .args(&["/Delete", "/F", "/TN", "VxrayAutoStart"])
+            .creation_flags(0x08000000)
+            .output();
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn sync_windows_autostart(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_auto_start(
     enabled: bool,
     settings: tauri::State<std::sync::Mutex<SettingsManager>>,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    sync_windows_autostart(enabled)?;
+
     let mut s = settings.lock().unwrap();
     s.settings.ui.auto_start = enabled;
-    let _ = s.save();
-
-    // Update both the standard Run key (non-elevated start) and a Task Scheduler
-    // entry with /RL HIGHEST (elevated start, needed for TUN mode).
-    // The task is created/deleted ONLY when the user toggles the setting — never
-    // re-created on every launch, avoiding AV false positives.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-
-        let exe_path = std::env::current_exe().unwrap_or_default();
-        let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
-
-        // Standard Run key (non-elevated fallback)
-        if let Ok(hkcu) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-            .open_subkey_with_flags(
-                r"Software\Microsoft\Windows\CurrentVersion\Run",
-                winreg::enums::KEY_SET_VALUE,
-            )
-        {
-            if enabled {
-                let _ = hkcu.set_value("Vxray", &exe_str);
-            } else {
-                let _ = hkcu.delete_value("Vxray");
-            }
-        }
-
-        // Task Scheduler entry for elevated autostart (TUN support)
-        if enabled {
-            let _ = std::process::Command::new("schtasks")
-                .args(&[
-                    "/Create", "/F",
-                    "/SC", "ONLOGON",
-                    "/TN", "VxrayAutoStart",
-                    "/TR", &exe_str,
-                    "/RL", "HIGHEST",
-                ])
-                .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                .output();
-        } else {
-            let _ = std::process::Command::new("schtasks")
-                .args(&["/Delete", "/F", "/TN", "VxrayAutoStart"])
-                .creation_flags(0x08000000)
-                .output();
-        }
-    }
+    s.save()?;
 
     Ok(())
 }
@@ -1772,7 +1832,7 @@ pub fn set_start_minimized(
 ) -> Result<(), String> {
     let mut s = settings.lock().unwrap();
     s.settings.ui.start_minimized = enabled;
-    Ok(())
+    s.save()
 }
 
 #[tauri::command]
@@ -1885,7 +1945,8 @@ pub async fn switch_tun_mode(
         (None::<std::process::Child>, c.take_tun_process(), old_core, ip)
     };
 
-    // Await core/tracker termination to free up ports, but detach TUN teardown to prevent UI freezing
+    // Await core/tracker and TUN termination on a blocking thread so the Wintun
+    // adapter releases before we start a fresh TUN instance.
     let _ = tokio::task::spawn_blocking(move || {
         if let Some(mut p) = old_core {
             let _ = p.kill();
@@ -1896,13 +1957,10 @@ pub async fn switch_tun_mode(
             let _ = p.kill();
             let _ = p.wait();
         }
-        
-        // TUN tear down takes a few seconds in Windows. Detach it so we don't block.
         if let Some(mut p) = old_tun {
-            std::thread::spawn(move || {
-                let _ = p.kill();
-                let _ = p.wait();
-            });
+            let _ = p.kill();
+            let _ = p.wait();
+            std::thread::sleep(std::time::Duration::from_millis(150));
         }
     })
     .await;
@@ -1964,34 +2022,86 @@ pub async fn switch_tun_mode(
 }
 
 #[tauri::command]
-pub fn restart_as_admin(core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>) -> Result<(), String> {
-    // Kill processes before exiting to prevent zombies holding port 9090
-    {
-        let mut c = core.lock().unwrap();
-        c.clear_proxy_if(true);
-        if let Some(mut p) = c.take_core_process() { let _ = p.kill(); }
-        if let Some(mut p) = c.take_tracker_process() { let _ = p.kill(); }
-        if let Some(mut p) = c.take_tun_process() { let _ = p.kill(); }
+pub fn restart_as_admin(
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+    settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
+) -> Result<(), String> {
+    if let Ok(s) = settings.lock() {
+        let _ = s.save();
+        s.flush_stats_if_dirty();
     }
-    
+
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    
-    // Spawn ourselves with a special flag to act as an invisible elevator process.
-    // We use CREATE_BREAKAWAY_FROM_JOB (0x01000000) so this background process isn't
-    // killed instantly when the parent's Job Object closes.
+
+    // Launch elevated instance FIRST; only tear down and exit if UAC actually succeeded.
+    // Passing `--wait-elevate <pid>` lets the elevated instance wait cleanly for our exit
+    // without committing suicide when the user declines or times out on UAC.
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new(exe)
-            .arg("--elevator")
-            .creation_flags(0x01000000)
-            .spawn();
+        let mut params = format!("--wait-elevate {}", std::process::id());
+        if std::env::args().any(|a| a == "--autostart") {
+            params.push_str(" --autostart");
+        }
+        let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let params_wide: Vec<u16> = std::ffi::OsStr::new(&params)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let verb: Vec<u16> = std::ffi::OsStr::new("runas")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let hinst = unsafe {
+            let _ = windows_sys::Win32::System::Com::CoInitializeEx(
+                std::ptr::null(),
+                (windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED
+                    | windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE) as u32,
+            );
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                0 as isize,
+                verb.as_ptr(),
+                exe_wide.as_ptr(),
+                params_wide.as_ptr(),
+                std::ptr::null(),
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
+            )
+        };
+        if hinst <= 32 {
+            return Err(format!("Elevation cancelled or failed (code {})", hinst));
+        }
     }
+
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = std::process::Command::new("pkexec")
-            .arg(exe)
-            .spawn();
+        std::process::Command::new("pkexec")
+            .arg(&exe)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+
+    // Elevated replacement is launching cleanly; tear down active cores, routes, and proxy before exit.
+    let (core_p, tracker_p, tun_p) = {
+        let mut c = core.lock().unwrap();
+        c.clear_proxy_if(true);
+        c.clear_server_host_route();
+        (
+            c.take_core_process(),
+            c.take_tracker_process(),
+            c.take_tun_process(),
+        )
+    };
+    if let Some(mut p) = core_p {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
+    if let Some(mut p) = tracker_p {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
+    if let Some(mut p) = tun_p {
+        let _ = p.kill();
+        let _ = p.wait();
     }
 
     std::process::exit(0);
@@ -2013,7 +2123,7 @@ pub fn is_admin(core: tauri::State<std::sync::Mutex<CoreManager>>) -> bool {
 pub fn clear_data(settings: tauri::State<std::sync::Mutex<SettingsManager>>) -> Result<(), String> {
     let mut s = settings.lock().unwrap();
     s.settings.stats.clear();
-    let _ = s.save();
+    let _ = s.save_stats();
     Ok(())
 }
 

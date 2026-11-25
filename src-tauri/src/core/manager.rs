@@ -32,6 +32,10 @@ pub struct CoreManager {
     pub tracker_process: Option<std::process::Child>,
 }
 
+#[cfg(windows)]
+static FIREWALL_RULES_ENSURED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
 impl CoreManager {
     pub fn new() -> Self {
         let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
@@ -167,16 +171,123 @@ impl CoreManager {
     #[cfg(not(target_os = "windows"))]
     fn allow_firewall(_exe_path: &std::path::Path) {}
 
+    #[cfg(not(target_os = "windows"))]
+    pub fn deduplicate_firewall_rules() {}
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn clear_server_host_route(&mut self) {}
+
+    #[cfg(target_os = "windows")]
+    pub fn clear_server_host_route(&mut self) {
+        if let Some(ip) = self.current_server_ip.take() {
+            let _ = Command::new("route")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["delete", &ip])
+                .output();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn inspect_firewall_rule(rule_name: &str, exe_path_str: &str) -> (usize, bool) {
+        let Ok(fw_key) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules")
+        else {
+            return (0, false);
+        };
+        let target_name = format!("Name={}|", rule_name);
+        let target_app = format!("App={}|", exe_path_str.to_ascii_lowercase());
+        let mut count = 0usize;
+        let mut has_in = false;
+        let mut has_out = false;
+        for (_, val) in fw_key.enum_values().flatten() {
+            let s = val.to_string();
+            if s.contains(&target_name) {
+                count += 1;
+                let lower = s.to_ascii_lowercase();
+                if lower.contains(&target_app) {
+                    if lower.contains("|dir=in|") {
+                        has_in = true;
+                    } else if lower.contains("|dir=out|") {
+                        has_out = true;
+                    }
+                }
+            }
+        }
+        (count, count == 2 && has_in && has_out)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn deduplicate_firewall_rules() {
+        if !Self::is_admin() {
+            return;
+        }
+        let Ok(fw_key) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules")
+        else {
+            return;
+        };
+        let mut bloated_names = std::collections::HashMap::<String, usize>::new();
+        for (_, val) in fw_key.enum_values().flatten() {
+            let s = val.to_string();
+            if let Some(idx) = s.find("Name=Vxray Core (") {
+                let rest = &s[idx + 5..];
+                let name = rest.split('|').next().unwrap_or("");
+                if !name.is_empty() {
+                    *bloated_names.entry(name.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+        // Only purge names that actually accumulated duplicate bloat (> 2 entries).
+        // `netsh delete rule name="..."` removes all matching duplicates in one command.
+        for (rule_name, count) in bloated_names {
+            if count > 2 {
+                let _ = Command::new("netsh")
+                    .args([
+                        "advfirewall",
+                        "firewall",
+                        "delete",
+                        "rule",
+                        &format!("name={}", rule_name),
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+        }
+    }
+
     #[cfg(target_os = "windows")]
     fn allow_firewall(exe_path: &std::path::Path) {
         if !Self::is_admin() {
             return;
         }
-        if let Some(path_str) = exe_path.to_str() {
-            let rule_name = format!(
-                "Vxray Core ({})",
-                exe_path.file_name().unwrap_or_default().to_string_lossy()
-            );
+        let Some(path_str) = exe_path.to_str() else {
+            return;
+        };
+        let cache_key = path_str.to_ascii_lowercase();
+        let cache = FIREWALL_RULES_ENSURED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+        if cache.lock().unwrap().contains(&cache_key) {
+            return;
+        }
+
+        let rule_name = format!(
+            "Vxray Core ({})",
+            exe_path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let (count, clean) = Self::inspect_firewall_rule(&rule_name, path_str);
+        if !clean {
+            if count > 0 {
+                // Remove old mismatched or duplicated entries first so rules never pile up.
+                let _ = Command::new("netsh")
+                    .args([
+                        "advfirewall",
+                        "firewall",
+                        "delete",
+                        "rule",
+                        &format!("name={}", rule_name),
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
             let _ = Command::new("netsh")
                 .args([
                     "advfirewall",
@@ -206,6 +317,7 @@ impl CoreManager {
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
+        cache.lock().unwrap().insert(cache_key);
     }
 
     pub fn is_alive(&mut self) -> bool {

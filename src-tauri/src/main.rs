@@ -5,8 +5,6 @@ mod core;
 
 use core::manager::CoreManager;
 use core::settings::SettingsManager;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -39,6 +37,28 @@ fn setup_job_object() {
     }
 }
 
+#[cfg(windows)]
+fn wait_for_parent_exit(parent_pid: u32) {
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid);
+        if handle != 0 {
+            let _ = WaitForSingleObject(handle, 4000);
+            CloseHandle(handle);
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_parent_exit(_parent_pid: u32) {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
 fn check_single_instance() -> bool {
     use std::io::{Read, Write};
     use std::net::TcpStream;
@@ -52,7 +72,7 @@ fn check_single_instance() -> bool {
             if let Ok(sz) = stream.read(&mut buf) {
                 let response = String::from_utf8_lossy(&buf[..sz]);
                 if response.starts_with("OK:") {
-                    if let Ok(pid) = response[3..].parse::<u32>() {
+                    if let Ok(pid) = response[3..].trim_end_matches('!').parse::<u32>() {
                         #[cfg(windows)]
                         unsafe {
                             windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
@@ -67,40 +87,16 @@ fn check_single_instance() -> bool {
 }
 
 fn main() {
-    if check_single_instance() {
-        std::process::exit(0);
-    }
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--elevator") {
-        // We are the invisible background elevator process.
-        // Wait exactly 500ms for the parent process (which spawned us) to fully exit 
-        // and release its `single_instance` lock.
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        
-        #[cfg(windows)]
-        {
-            let exe = std::env::current_exe().unwrap_or_default();
-            use std::os::windows::ffi::OsStrExt;
-            let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-            let verb: Vec<u16> = std::ffi::OsStr::new("runas").encode_wide().chain(std::iter::once(0)).collect();
-            
-            unsafe {
-                // Must initialize COM for ShellExecuteW
-                let _ = windows_sys::Win32::System::Com::CoInitializeEx(
-                    std::ptr::null(),
-                    (windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED | windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE) as u32
-                );
-
-                windows_sys::Win32::UI::Shell::ShellExecuteW(
-                    0 as isize,
-                    verb.as_ptr(),
-                    exe_wide.as_ptr(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
-                );
-            }
+    if let Some(idx) = args.iter().position(|a| a == "--wait-elevate") {
+        if let Some(pid) = args.get(idx + 1).and_then(|s| s.parse::<u32>().ok()) {
+            wait_for_parent_exit(pid);
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
+    }
+
+    if check_single_instance() {
         std::process::exit(0);
     }
 
@@ -110,68 +106,11 @@ fn main() {
     let settings_manager = SettingsManager::new();
 
     #[cfg(windows)]
-    // Sync autostart on manual startup:
-    // • Verify the standard Run key matches the current exe path.
-    // • If the elevated Task Scheduler entry is missing and autostart is ON,
-    //   re-create it once (covers upgrades / reinstalls).
-    // • If autostart is OFF but the task still exists, clean it up.
     {
-        use std::os::windows::process::CommandExt;
-
-        let is_autostart_launch = std::env::args().any(|arg| arg == "--autostart");
+        let is_autostart_launch = args.iter().any(|arg| arg == "--autostart");
         if !is_autostart_launch {
-            let exe_path = std::env::current_exe().unwrap_or_default();
-            let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
-
-            if settings_manager.settings.ui.auto_start {
-                // Ensure Run key points to the current exe
-                if let Ok(hkcu) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-                    .open_subkey_with_flags(
-                        r"Software\Microsoft\Windows\CurrentVersion\Run",
-                        winreg::enums::KEY_SET_VALUE,
-                    )
-                {
-                    let _ = hkcu.set_value("Vxray", &exe_str);
-                }
-
-                // Check if the elevated scheduled task exists; if not, create it
-                // (handles reinstalls or upgrades that changed the exe path).
-                let task_check = std::process::Command::new("schtasks")
-                    .args(&["/Query", "/TN", "VxrayAutoStart"])
-                    .creation_flags(0x08000000)
-                    .output();
-                let task_missing = task_check
-                    .as_ref()
-                    .map(|o| !o.status.success())
-                    .unwrap_or(true);
-                if task_missing {
-                    let _ = std::process::Command::new("schtasks")
-                        .args(&[
-                            "/Create", "/F",
-                            "/SC", "ONLOGON",
-                            "/TN", "VxrayAutoStart",
-                            "/TR", &exe_str,
-                            "/RL", "HIGHEST",
-                        ])
-                        .creation_flags(0x08000000)
-                        .output();
-                }
-            } else {
-                // Autostart is OFF — clean up both mechanisms
-                if let Ok(hkcu) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-                    .open_subkey_with_flags(
-                        r"Software\Microsoft\Windows\CurrentVersion\Run",
-                        winreg::enums::KEY_SET_VALUE,
-                    )
-                {
-                    let _ = hkcu.delete_value("Vxray");
-                }
-
-                let _ = std::process::Command::new("schtasks")
-                    .args(&["/Delete", "/F", "/TN", "VxrayAutoStart"])
-                    .creation_flags(0x08000000)
-                    .output();
-            }
+            let _ = commands::sync_windows_autostart(settings_manager.settings.ui.auto_start);
+            CoreManager::deduplicate_firewall_rules();
         }
     }
 
@@ -232,10 +171,17 @@ fn main() {
                 .icon(app.default_window_icon().unwrap().clone())
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => {
+                        {
+                            let settings_state = app.state::<Mutex<SettingsManager>>();
+                            if let Ok(s) = settings_state.lock() {
+                                s.flush_stats_if_dirty();
+                            };
+                        }
                         let state = app.state::<Mutex<CoreManager>>();
                         let (core_p, tracker_p, tun_p) = {
                             let mut core = state.lock().unwrap();
                             core.clear_proxy_if(true);
+                            core.clear_server_host_route();
                             (
                                 core.take_core_process(),
                                 core.take_tracker_process(),

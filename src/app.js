@@ -2275,6 +2275,7 @@ async function updateAllSubscriptions(force) {
           } catch (e) {
             failed++;
             console.error('Failed to update ' + u + ': ' + e);
+            log(t('log.update_failed', null, { err: e }));
           }
         }
       }
@@ -4168,12 +4169,24 @@ function initSettingsListeners() {
     });
   }
   
-  if (autoStart) autoStart.addEventListener('change', () => {
-    invoke('set_auto_start', { enabled: autoStart.checked }).catch(e => console.error(e));
-    // Enable/disable start minimized when auto start changes
+  if (autoStart) autoStart.addEventListener('change', async () => {
+    const enabled = autoStart.checked;
     const minRow = document.getElementById('toggle-start-minimized');
-    if (minRow) minRow.closest('.setting-item').style.opacity = autoStart.checked ? '1' : '0.4';
-    if (minRow) minRow.closest('.setting-item').style.pointerEvents = autoStart.checked ? 'auto' : 'none';
+    const syncMinRow = (on) => {
+      if (minRow) {
+        minRow.closest('.setting-item').style.opacity = on ? '1' : '0.4';
+        minRow.closest('.setting-item').style.pointerEvents = on ? 'auto' : 'none';
+      }
+    };
+    syncMinRow(enabled);
+    try {
+      await invoke('set_auto_start', { enabled });
+    } catch (e) {
+      console.error('Failed to update auto start:', e);
+      log('Auto start failed: ' + e);
+      autoStart.checked = !enabled;
+      syncMinRow(!enabled);
+    }
   });
   if (startMin) startMin.addEventListener('change', () => {
     invoke('set_start_minimized', { enabled: startMin.checked }).catch(e => console.error(e));
@@ -5498,6 +5511,7 @@ async function executeBatchImport() {
           importedSubs++;
         } catch (e) {
           console.error(`Failed to add/update subscription ${subUrl}:`, e);
+          log(t('log.update_failed', null, { err: e }));
           errors.push(e);
         }
       }
@@ -5507,10 +5521,20 @@ async function executeBatchImport() {
     await refreshServerList();
     await refreshSubscriptions();
 
+    if (importedServers === 0 && importedSubs === 0 && errors.length > 0) {
+      throw errors[0];
+    }
+
     if (banner) {
-      banner.style.background = 'rgba(74, 222, 128, 0.15)';
-      banner.style.color = '#4ade80';
-      banner.style.border = '1px solid rgba(74, 222, 128, 0.3)';
+      if (errors.length > 0) {
+        banner.style.background = 'rgba(251, 191, 36, 0.15)';
+        banner.style.color = '#fbbf24';
+        banner.style.border = '1px solid rgba(251, 191, 36, 0.3)';
+      } else {
+        banner.style.background = 'rgba(74, 222, 128, 0.15)';
+        banner.style.color = '#4ade80';
+        banner.style.border = '1px solid rgba(74, 222, 128, 0.3)';
+      }
       const msgParts = [];
       if (importedServers > 0) msgParts.push(t('common.servers_n', null, {count: importedServers, n: importedServers}));
       if (importedSubs > 0) msgParts.push(t('common.subscriptions_n', null, {count: importedSubs, n: importedSubs}));

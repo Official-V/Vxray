@@ -211,7 +211,7 @@ Function PageLeaveReinstall
   ClearErrors
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
   ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-  StrCpy $R1 '"$R1" /S _?=$4'
+  StrCpy $R1 '"$R1" /S /UPDATE _?=$4'
   ExecWait $R1 $0
   BringToFront
 FunctionEnd
@@ -487,6 +487,13 @@ Section Install
   nsExec::Exec "taskkill /F /IM stat-tracker.exe /T"
   ; Clean up any orphaned Wintun/sing-tun ghost devices so the TUN adapter can bind cleanly
   nsExec::Exec 'powershell -NoProfile -NonInteractive -Command "Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { ($_.InstanceId -like \"SWD\WINTUN\*\" -or $_.FriendlyName -like \"*sing-tun*\" -or $_.FriendlyName -like \"*wintun*\") -and $_.Status -ne \"OK\" } | ForEach-Object { pnputil /remove-device $_.InstanceId } ; Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { (($_.Name -like \"Local Area Connection*\" -and ($_.InterfaceDescription -like \"*Wintun*\" -or $_.InterfaceDescription -like \"*sing-tun*\")) -or ($_.Name -eq \"Vxray\")) -and $_.Status -ne \"Up\" } | Remove-NetAdapter -Confirm:$false"'
+  ; Clean up bloated duplicate firewall rules created by earlier versions and legacy scheduled task
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (sing-box.exe)"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (xray.exe)"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-tun.exe)"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (stat-tracker.exe)"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-core.exe)"'
+  nsExec::Exec 'schtasks /Delete /F /TN "VxrayAutoStart"'
 
   ; The force-kill above gives the app no chance to run its own teardown, so a session that was
   ; connected goes down with ProxyEnable still pointing at a port nothing will ever answer on.
@@ -658,6 +665,15 @@ Section Uninstall
   nsExec::Exec "taskkill /F /IM stat-tracker.exe /T"
   ; Clean up any orphaned Wintun/sing-tun ghost devices
   nsExec::Exec 'powershell -NoProfile -NonInteractive -Command "Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { ($_.InstanceId -like \"SWD\WINTUN\*\" -or $_.FriendlyName -like \"*sing-tun*\" -or $_.FriendlyName -like \"*wintun*\") -and $_.Status -ne \"OK\" } | ForEach-Object { pnputil /remove-device $_.InstanceId } ; Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { (($_.Name -like \"Local Area Connection*\" -and ($_.InterfaceDescription -like \"*Wintun*\" -or $_.InterfaceDescription -like \"*sing-tun*\")) -or ($_.Name -eq \"Vxray\")) -and $_.Status -ne \"Up\" } | Remove-NetAdapter -Confirm:$false"'
+  ; Remove firewall rules and legacy scheduled task when uninstalling cleanly
+  ${If} $UpdateMode <> 1
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (sing-box.exe)"'
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (xray.exe)"'
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-tun.exe)"'
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (stat-tracker.exe)"'
+    nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-core.exe)"'
+    nsExec::Exec 'schtasks /Delete /F /TN "VxrayAutoStart"'
+  ${EndIf}
 
   ; Uninstalling is the one path with no recovery: the force-kill above skips the app's own
   ; teardown, so a connected session leaves ProxyEnable aimed at 127.0.0.1:2080 and the only

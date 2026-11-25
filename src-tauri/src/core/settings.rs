@@ -1,7 +1,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const STATS_FLUSH_INTERVAL: Duration = Duration::from_secs(15);
+const MAX_DAILY_BACKUPS: usize = 7;
+const MAX_CORRUPT_QUARANTINE: usize = 5;
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub struct ServerStats {
@@ -21,22 +28,40 @@ pub struct ServerStats {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct ServerGroup {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub servers: Vec<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire: Option<u64>,
     #[serde(default = "default_true")]
     pub auto_update: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_interval: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement: Option<String>,
+}
+
+impl Default for ServerGroup {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            servers: Vec::new(),
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            auto_update: true,
+            update_interval: None,
+            announcement: None,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -68,6 +93,18 @@ pub struct RoutingRule {
     pub enabled: bool,
 }
 
+impl Default for RoutingRule {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            pattern: String::new(),
+            action: String::new(),
+            kind: default_rule_kind(),
+            enabled: true,
+        }
+    }
+}
+
 // Google DoH, not Cloudflare: 1.1.1.1 is intercepted by Iranian ISPs (see
 // config::sanitize_remote_dns) so it must never be the shipped default.
 fn default_remote_dns() -> String {
@@ -95,7 +132,9 @@ fn default_theme() -> String {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct UiState {
+    #[serde(default)]
     pub last_selected: Option<String>,
+    #[serde(default)]
     pub tun_enabled: bool,
     #[serde(default = "default_language")]
     pub language: String,
@@ -121,9 +160,50 @@ pub struct UiState {
     pub theme: String,
 }
 
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            last_selected: None,
+            tun_enabled: false,
+            language: default_language(),
+            auto_reconnect: false,
+            auto_start: false,
+            start_minimized: false,
+            live_ping_enabled: true,
+            last_connection_link: None,
+            last_connection_tun: false,
+            pinned_subscriptions: vec![],
+            subscription_order: vec![],
+            auto_update_subs: true,
+            theme: default_theme(),
+        }
+    }
+}
+
+fn default_manual_servers() -> std::collections::HashMap<String, ServerGroup> {
+    let mut servers = std::collections::HashMap::new();
+    servers.insert(
+        "manual".to_string(),
+        ServerGroup {
+            name: "Manually Added".to_string(),
+            servers: vec![],
+            upload: None,
+            download: None,
+            total: None,
+            expire: None,
+            auto_update: false,
+            update_interval: None,
+            announcement: None,
+        },
+    );
+    servers
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Settings {
-    #[serde(default)]
+    /// Stored on disk in `stats.json` so high-frequency traffic/ping ticks never rewrite
+    /// `settings.json`. Still deserialized on read so legacy single-file configs migrate cleanly.
+    #[serde(default, skip_serializing)]
     pub stats: std::collections::HashMap<String, ServerStats>,
     #[serde(default)]
     pub routing_rules: Vec<RoutingRule>,
@@ -153,29 +233,16 @@ pub struct Settings {
     pub strict_route: bool,
     #[serde(default = "default_core")]
     pub core_choice: String,
+    #[serde(default)]
     pub subscriptions: Vec<Value>,
+    #[serde(default = "default_manual_servers")]
     pub servers: std::collections::HashMap<String, ServerGroup>,
+    #[serde(default)]
     pub ui: UiState,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let mut servers = std::collections::HashMap::new();
-        servers.insert(
-            "manual".to_string(),
-            ServerGroup {
-                name: "Manually Added".to_string(),
-                servers: vec![],
-                upload: None,
-                download: None,
-                total: None,
-                expire: None,
-                auto_update: false,
-                update_interval: None,
-                announcement: None,
-            },
-        );
-
         Settings {
             stats: std::collections::HashMap::new(),
             routing_rules: vec![],
@@ -189,22 +256,8 @@ impl Default for Settings {
             strict_route: false,
             core_choice: "auto".to_string(),
             subscriptions: vec![],
-            servers,
-            ui: UiState {
-                last_selected: None,
-                tun_enabled: false,
-                language: default_language(),
-                auto_reconnect: false,
-                auto_start: false,
-                start_minimized: false,
-                live_ping_enabled: true,
-                last_connection_link: None,
-                last_connection_tun: false,
-                pinned_subscriptions: vec![],
-                subscription_order: vec![],
-                auto_update_subs: true,
-                theme: default_theme(),
-            },
+            servers: default_manual_servers(),
+            ui: UiState::default(),
         }
     }
 }
@@ -257,9 +310,229 @@ impl Settings {
     }
 }
 
+#[derive(Debug)]
+struct PersistenceState {
+    stats_dirty: bool,
+    last_stats_flush: Instant,
+    last_snapshot_sig: String,
+}
+
+impl Default for PersistenceState {
+    fn default() -> Self {
+        Self {
+            stats_dirty: false,
+            last_stats_flush: Instant::now(),
+            last_snapshot_sig: String::new(),
+        }
+    }
+}
+
 pub struct SettingsManager {
     pub file_path: PathBuf,
+    pub stats_path: PathBuf,
     pub settings: Settings,
+    persistence: Mutex<PersistenceState>,
+}
+
+fn strip_bom_and_nul(bytes: &[u8]) -> &[u8] {
+    let mut s = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    // NTFS crashes before cluster commit can leave trailing NULs or whitespace.
+    while let Some((&last, rest)) = s.split_last() {
+        if last == 0 || last.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&first, rest)) = s.split_first() {
+        if first == 0 || first.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn parse_settings_bytes(bytes: &[u8]) -> Result<Settings, String> {
+    let trimmed = strip_bom_and_nul(bytes);
+    if trimmed.is_empty() {
+        return Err("empty settings file".to_string());
+    }
+    let mut parsed: Settings = serde_json::from_slice(trimmed).map_err(|e| e.to_string())?;
+    if !parsed.servers.contains_key("manual") {
+        parsed.servers.insert(
+            "manual".to_string(),
+            ServerGroup {
+                name: "Manually Added".to_string(),
+                servers: vec![],
+                upload: None,
+                download: None,
+                total: None,
+                expire: None,
+                auto_update: false,
+                update_interval: None,
+                announcement: None,
+            },
+        );
+    }
+    Ok(parsed)
+}
+
+fn parse_stats_bytes(bytes: &[u8]) -> Result<std::collections::HashMap<String, ServerStats>, String> {
+    let trimmed = strip_bom_and_nul(bytes);
+    if trimmed.is_empty() {
+        return Err("empty stats file".to_string());
+    }
+    serde_json::from_slice(trimmed).map_err(|e| e.to_string())
+}
+
+fn atomic_write_flushed(target: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {}", e))?;
+    }
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let tmp = target.with_file_name(format!("{}.tmp", file_name));
+
+    {
+        let mut f = File::create(&tmp).map_err(|e| format!("Failed to create temp file: {}", e))?;
+        f.write_all(data)
+            .map_err(|e| format!("Failed to write temp file: {}", e))?;
+        f.flush()
+            .map_err(|e| format!("Failed to flush temp file: {}", e))?;
+        // Force physical flush before rename so a BSOD/power loss cannot leave zeroed clusters.
+        f.sync_all()
+            .map_err(|e| format!("Failed to sync temp file: {}", e))?;
+    }
+
+    // Retry rename briefly in case AV scanners (ESET/Defender) hold a transient scan handle.
+    let mut last_err = None;
+    for attempt in 0..8 {
+        match fs::rename(&tmp, target) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 7 {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp);
+    Err(format!(
+        "Failed to save {}: {}",
+        target.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+fn backup_path(target: &Path, gen: u8) -> PathBuf {
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings.json");
+    if gen == 1 {
+        target.with_file_name(format!("{}.bak", file_name))
+    } else {
+        target.with_file_name(format!("{}.bak{}", file_name, gen))
+    }
+}
+
+fn rotate_valid_backups(target: &Path, is_valid: &dyn Fn(&[u8]) -> bool) {
+    let Ok(existing) = fs::read(target) else {
+        return;
+    };
+    if !is_valid(&existing) {
+        return;
+    }
+
+    let bak1 = backup_path(target, 1);
+    let bak2 = backup_path(target, 2);
+
+    if let Ok(existing_bak1) = fs::read(&bak1) {
+        if existing_bak1 == existing {
+            return;
+        }
+        if is_valid(&existing_bak1) {
+            let _ = atomic_write_flushed(&bak2, &existing_bak1);
+        }
+    }
+    let _ = atomic_write_flushed(&bak1, &existing);
+}
+
+fn unix_secs_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn epoch_day_ymd() -> String {
+    // Howard Hinnant civil-from-days algorithm in UTC; avoids external date crates.
+    let days = (unix_secs_now() / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{:04}{:02}{:02}", year, m, d)
+}
+
+fn has_meaningful_user_data(s: &Settings) -> bool {
+    !s.subscriptions.is_empty()
+        || !s.routing_rules.is_empty()
+        || s.servers
+            .iter()
+            .any(|(k, g)| k != "manual" || !g.servers.is_empty())
+}
+
+fn prune_matching_files(dir: &Path, prefix: &str, max_keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut matches: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(prefix) && n.ends_with(".json"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    matches.sort();
+    if matches.len() > max_keep {
+        for old in &matches[..matches.len() - max_keep] {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+fn quarantine_corrupt_file(path: &Path, backups_dir: &Path) {
+    let Ok(bytes) = fs::read(path) else {
+        return;
+    };
+    if bytes.is_empty() {
+        return;
+    }
+    let _ = fs::create_dir_all(backups_dir);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let dst = backups_dir.join(format!("settings.corrupt-{}.json", stamp));
+    let _ = fs::write(&dst, &bytes);
+    prune_matching_files(backups_dir, "settings.corrupt-", MAX_CORRUPT_QUARANTINE);
 }
 
 impl SettingsManager {
@@ -272,7 +545,7 @@ impl SettingsManager {
             }
         }
 
-        let mut file_path = custom_dir.unwrap_or_else(|| {
+        let base_dir = custom_dir.unwrap_or_else(|| {
             let mut p = dirs::config_dir().unwrap_or_else(|| {
                 std::env::current_exe()
                     .unwrap_or_default()
@@ -283,60 +556,219 @@ impl SettingsManager {
             p.push("Vxray");
             p
         });
-        let _ = fs::create_dir_all(&file_path);
-        file_path.push("settings.json");
+
+        Self::new_in_dir(base_dir)
+    }
+
+    pub fn new_in_dir(base_dir: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&base_dir);
+        let file_path = base_dir.join("settings.json");
+        let stats_path = base_dir.join("stats.json");
+        let backups_dir = base_dir.join("backups");
+
+        let mut recovered = false;
+        let mut primary_failed = false;
 
         let mut settings = if file_path.exists() {
-            if let Ok(content) = fs::read_to_string(&file_path) {
-                match serde_json::from_str::<Settings>(&content) {
-                    Ok(s) => s,
-                    // Reporting this is the difference between "my subscriptions vanished" and
-                    // "one row in my routing list was unreadable". The file is left as it is so
-                    // the user can recover it; overwriting it here would destroy the evidence.
+            match fs::read(&file_path) {
+                Ok(bytes) => match parse_settings_bytes(&bytes) {
+                    Ok(s) => Some(s),
                     Err(e) => {
                         eprintln!(
-                            "settings.json at {} was unreadable ({}); keeping the file and \
-                             starting from defaults",
+                            "settings.json at {} was unreadable ({}); quarantining and checking backups",
                             file_path.display(),
                             e
                         );
-                        Settings::default()
+                        quarantine_corrupt_file(&file_path, &backups_dir);
+                        primary_failed = true;
+                        None
                     }
+                },
+                Err(e) => {
+                    eprintln!(
+                        "Failed to read settings.json at {} ({}); checking backups",
+                        file_path.display(),
+                        e
+                    );
+                    primary_failed = true;
+                    None
                 }
-            } else {
-                Settings::default()
             }
         } else {
-            Settings::default()
+            None
         };
 
-        // Run before anything else reads the rules, so the running cores and the saved file agree.
-        if settings.reconcile_process_rules() {
-            let _ = fs::write(&file_path, serde_json::to_string_pretty(&settings).unwrap_or_default());
+        // Try .bak, .bak2, then rolling daily snapshots in backups/.
+        if settings.is_none() {
+            let mut candidates = vec![backup_path(&file_path, 1), backup_path(&file_path, 2)];
+            if let Ok(entries) = fs::read_dir(&backups_dir) {
+                let mut snaps: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.starts_with("settings-") && n.ends_with(".json"))
+                                .unwrap_or(false)
+                    })
+                    .collect();
+                // Prefer the most recent daily snapshot first.
+                snaps.sort();
+                snaps.reverse();
+                candidates.extend(snaps);
+            }
+
+            for cand in candidates {
+                if let Ok(bytes) = fs::read(&cand) {
+                    if let Ok(s) = parse_settings_bytes(&bytes) {
+                        eprintln!("Recovered Vxray settings from {}", cand.display());
+                        settings = Some(s);
+                        recovered = true;
+                        break;
+                    }
+                }
+            }
+
+            if settings.is_none() && primary_failed {
+                eprintln!(
+                    "No valid backup found alongside corrupted settings.json; starting with defaults \
+                     (corrupt copy preserved in {})",
+                    backups_dir.display()
+                );
+            }
         }
 
-        Self {
+        let mut settings = settings.unwrap_or_default();
+
+        // Load separate stats.json (with .bak/.bak2 fallback), preserving any legacy
+        // stats embedded inside an older settings.json on first upgrade.
+        let mut legacy_stats = std::mem::take(&mut settings.stats);
+        let mut loaded_stats = None;
+        for cand in [
+            stats_path.clone(),
+            backup_path(&stats_path, 1),
+            backup_path(&stats_path, 2),
+        ] {
+            if let Ok(bytes) = fs::read(&cand) {
+                if let Ok(st) = parse_stats_bytes(&bytes) {
+                    loaded_stats = Some(st);
+                    break;
+                }
+            }
+        }
+        let need_stats_migration = loaded_stats.is_none() && !legacy_stats.is_empty();
+        if let Some(mut st) = loaded_stats {
+            for (k, v) in legacy_stats.drain() {
+                st.entry(k).or_insert(v);
+            }
+            settings.stats = st;
+        } else {
+            settings.stats = legacy_stats;
+        }
+
+        let rules_repaired = settings.reconcile_process_rules();
+
+        let mgr = Self {
             file_path,
+            stats_path,
             settings,
+            persistence: Mutex::new(PersistenceState::default()),
+        };
+
+        // Run before anything else reads the rules, using atomic flushed save so startup
+        // repair or backup restoration is itself crash-safe.
+        if rules_repaired || recovered {
+            let _ = mgr.save();
+        }
+        if need_stats_migration {
+            let _ = mgr.save_stats();
+        }
+
+        mgr
+    }
+
+    fn maybe_save_daily_snapshot(&self, json_bytes: &[u8]) {
+        if !has_meaningful_user_data(&self.settings) {
+            return;
+        }
+        let server_count: usize = self.settings.servers.values().map(|g| g.servers.len()).sum();
+        let day = epoch_day_ymd();
+        let sig = format!(
+            "{}:{}:{}:{}:{}",
+            day,
+            self.settings.subscriptions.len(),
+            self.settings.servers.len(),
+            server_count,
+            self.settings.routing_rules.len()
+        );
+
+        {
+            let mut p = self.persistence.lock().unwrap();
+            if p.last_snapshot_sig == sig {
+                return;
+            }
+            p.last_snapshot_sig = sig;
+        }
+
+        if let Some(base_dir) = self.file_path.parent() {
+            let backups_dir = base_dir.join("backups");
+            let snap_path = backups_dir.join(format!("settings-{}.json", day));
+            let _ = atomic_write_flushed(&snap_path, json_bytes);
+            prune_matching_files(&backups_dir, "settings-", MAX_DAILY_BACKUPS);
         }
     }
 
-    /// Writes via a temp file in the same directory, then renames into place. A settings.json
-    /// written directly is truncated to zero by a crash or a power loss partway through the
-    /// write, and the next launch then silently resets every subscription and rule to defaults.
+    /// Writes `settings.json` atomically via a flushed temp file after rotating verified backups.
     pub fn save(&self) -> Result<(), String> {
         let content = serde_json::to_string_pretty(&self.settings)
             .map_err(|e| format!("Serialization error: {}", e))?;
-        let mut tmp = self.file_path.clone();
-        tmp.set_extension("json.tmp");
-        fs::write(&tmp, &content).map_err(|e| format!("Failed to save settings: {}", e))?;
-        fs::rename(&tmp, &self.file_path).map_err(|e| {
-            // Leave the settings file alone -- the rename is what failed, so the old one is
-            // still the last known good copy, and retrying the write is not the fix.
-            let _ = fs::remove_file(&tmp);
-            format!("Failed to save settings: {}", e)
-        })?;
+        let bytes = content.as_bytes();
+        // Verify round-trip before touching disk backups or live config.
+        parse_settings_bytes(bytes).map_err(|e| format!("Settings self-check failed: {}", e))?;
+
+        rotate_valid_backups(&self.file_path, &|b| parse_settings_bytes(b).is_ok());
+        atomic_write_flushed(&self.file_path, bytes)?;
+        self.maybe_save_daily_snapshot(bytes);
         Ok(())
+    }
+
+    /// Writes `stats.json` atomically via a flushed temp file.
+    pub fn save_stats(&self) -> Result<(), String> {
+        let content = serde_json::to_string(&self.settings.stats)
+            .map_err(|e| format!("Stats serialization error: {}", e))?;
+        let bytes = content.as_bytes();
+        rotate_valid_backups(&self.stats_path, &|b| parse_stats_bytes(b).is_ok());
+        atomic_write_flushed(&self.stats_path, bytes)?;
+        if let Ok(mut p) = self.persistence.lock() {
+            p.stats_dirty = false;
+            p.last_stats_flush = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Records that in-memory stats changed and flushes to `stats.json` at most once per
+    /// `STATS_FLUSH_INTERVAL`, keeping `settings.json` completely untouched during live traffic.
+    pub fn mark_stats_dirty_and_maybe_save(&self) {
+        let should_flush = {
+            let mut p = self.persistence.lock().unwrap();
+            p.stats_dirty = true;
+            p.last_stats_flush.elapsed() >= STATS_FLUSH_INTERVAL
+        };
+        if should_flush {
+            let _ = self.save_stats();
+        }
+    }
+
+    pub fn flush_stats_if_dirty(&self) {
+        let dirty = self
+            .persistence
+            .lock()
+            .map(|p| p.stats_dirty)
+            .unwrap_or(false);
+        if dirty {
+            let _ = self.save_stats();
+        }
     }
 
     pub fn get_server_groups(&self) -> Value {
@@ -445,8 +877,19 @@ impl SettingsManager {
     }
 
     pub fn add_subscription(&mut self, url: String) {
-        self.settings.subscriptions.push(json!({"url": url}));
-        let _ = self.save();
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let exists = self
+            .settings
+            .subscriptions
+            .iter()
+            .any(|s| s.get("url").and_then(|v| v.as_str()) == Some(trimmed.as_str()));
+        if !exists {
+            self.settings.subscriptions.push(json!({"url": trimmed}));
+            let _ = self.save();
+        }
     }
 
     pub fn delete_subscription(&mut self, group_key: &str) {
@@ -469,6 +912,7 @@ impl SettingsManager {
         self.settings.stats.remove(group_key);
 
         let _ = self.save();
+        let _ = self.save_stats();
     }
 
     pub fn update_ui_state(&mut self, last_selected: Option<String>, tun_enabled: Option<bool>) {
@@ -588,5 +1032,103 @@ mod tests {
 
         assert!(!s.reconcile_process_rules());
         assert_eq!(s.routing_rules.len(), 2);
+    }
+
+    #[test]
+    fn corrupt_settings_recovers_from_backup_and_quarantines() {
+        let dir = std::env::temp_dir().join(format!("vxray_test_recover_{}", unix_secs_now()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut mgr = SettingsManager::new_in_dir(dir.clone());
+        mgr.add_subscription("https://example.com/sub".into());
+        mgr.add_manual_server("vless://uuid@example.com:443#Test".into(), "Test".into());
+        mgr.settings.ui.auto_start = true;
+        mgr.save().unwrap();
+        // Second save ensures .bak holds the populated snapshot too
+        mgr.settings.ui.start_minimized = true;
+        mgr.save().unwrap();
+
+        // Simulate BSOD corrupting primary settings.json with NUL bytes / truncated JSON
+        fs::write(dir.join("settings.json"), b"\0\0\0{\"ui\":{\"auto_").unwrap();
+
+        let recovered = SettingsManager::new_in_dir(dir.clone());
+        assert!(recovered.settings.ui.auto_start);
+        assert!(recovered.settings.servers.contains_key("manual"));
+        assert_eq!(recovered.settings.servers["manual"].servers.len(), 1);
+        assert_eq!(recovered.settings.subscriptions.len(), 1);
+
+        // Corrupt copy must be quarantined rather than silently discarded
+        let backups_dir = dir.join("backups");
+        let corrupt_files: Vec<_> = fs::read_dir(&backups_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("settings.corrupt-"))
+            .collect();
+        assert!(!corrupt_files.is_empty());
+
+        // Primary settings.json should also now be restored cleanly on disk
+        let disk_bytes = fs::read(dir.join("settings.json")).unwrap();
+        assert!(parse_settings_bytes(&disk_bytes).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_primary_and_bak_falls_back_to_daily_snapshot() {
+        let dir = std::env::temp_dir().join(format!("vxray_test_snap_{}", unix_secs_now()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut mgr = SettingsManager::new_in_dir(dir.clone());
+        mgr.add_manual_server("vless://uuid@example.com:443#Snap".into(), "Snap".into());
+
+        // Wipe primary and both .bak/.bak2 files cleanly, leaving only daily backup
+        fs::write(dir.join("settings.json"), b"").unwrap();
+        fs::write(dir.join("settings.json.bak"), b"corrupt").unwrap();
+        let _ = fs::remove_file(dir.join("settings.json.bak2"));
+
+        let recovered = SettingsManager::new_in_dir(dir.clone());
+        assert_eq!(recovered.settings.servers["manual"].servers.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stats_separate_from_settings_and_migrate_from_legacy() {
+        let dir = std::env::temp_dir().join(format!("vxray_test_stats_{}", unix_secs_now()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Simulate legacy single-file settings.json containing embedded stats + missing newer UI keys
+        let legacy = json!({
+            "stats": {
+                "vless://node": {
+                    "total_used": 4096,
+                    "total_upload": 1024,
+                    "ping_history": [120]
+                }
+            },
+            "servers": {
+                "manual": { "name": "Manually Added", "servers": [{"link": "vless://node", "remark": "Node"}] }
+            },
+            "ui": {
+                "tun_enabled": true
+            }
+        });
+        fs::write(dir.join("settings.json"), legacy.to_string()).unwrap();
+
+        let mgr = SettingsManager::new_in_dir(dir.clone());
+        assert!(mgr.settings.ui.tun_enabled);
+        assert_eq!(mgr.settings.stats["vless://node"].total_used, 4096);
+        assert_eq!(mgr.settings.stats["vless://node"].total_upload, 1024);
+        assert!(dir.join("stats.json").exists(), "stats must migrate into stats.json");
+
+        // Saving settings.json must NOT re-embed stats in settings.json
+        mgr.save().unwrap();
+        let raw_settings = fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(!raw_settings.contains("\"stats\""));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

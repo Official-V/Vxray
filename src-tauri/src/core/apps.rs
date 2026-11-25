@@ -202,6 +202,47 @@ fn collect_exes(dir: &Path, depth: u8, out: &mut std::collections::HashMap<Strin
     }
 }
 
+pub const APP_CACHE_MAX_AGE_SECS: u64 = 24 * 60 * 60;
+
+/// Returns true when `path` exists, is non-empty, and was modified less than `max_age` ago.
+pub fn is_cache_fresh(path: &std::path::Path, max_age: std::time::Duration) -> bool {
+    is_cache_fresh_at(path, max_age, std::time::SystemTime::now())
+}
+
+fn is_cache_fresh_at(
+    path: &std::path::Path,
+    max_age: std::time::Duration,
+    now: std::time::SystemTime,
+) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() == 0 {
+        return false;
+    }
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    match now.duration_since(modified) {
+        Ok(age) => age < max_age,
+        Err(_) => false,
+    }
+}
+
+/// Returns cached apps when `detected_apps.json` is valid, non-empty, and newer than
+/// `max_age`; otherwise runs a full scan and refreshes the cache.
+pub fn detect_installed_apps_if_stale(max_age: std::time::Duration) -> Vec<DetectedApp> {
+    if let Some(path) = cache_path() {
+        if is_cache_fresh(&path, max_age) {
+            let cached = cached_apps();
+            if !cached.is_empty() {
+                return cached;
+            }
+        }
+    }
+    detect_installed_apps()
+}
+
 /// The applications from the catalog that appear to be installed, in catalog order.
 pub fn detect_installed_apps() -> Vec<DetectedApp> {
     let found = detect_impl();
@@ -439,5 +480,43 @@ mod tests {
             assert_eq!(a.name, b.name);
             assert_eq!(a.exe_path, b.exe_path);
         }
+    }
+
+    #[test]
+    fn cache_freshness_respects_ttl_and_empty_files() {
+        let tmp_dir = std::env::temp_dir().join("vxray_app_cache_fresh_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let missing = tmp_dir.join("missing.json");
+        assert!(!is_cache_fresh_at(
+            &missing,
+            std::time::Duration::from_secs(60),
+            std::time::SystemTime::now(),
+        ));
+
+        let empty = tmp_dir.join("empty.json");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!is_cache_fresh_at(
+            &empty,
+            std::time::Duration::from_secs(60),
+            std::time::SystemTime::now(),
+        ));
+
+        let populated = tmp_dir.join("populated.json");
+        std::fs::write(&populated, b"[{\"name\":\"Test\",\"exe_path\":\"C:\\\\t.exe\"}]").unwrap();
+        let modified = std::fs::metadata(&populated).unwrap().modified().unwrap();
+        assert!(is_cache_fresh_at(
+            &populated,
+            std::time::Duration::from_secs(3600),
+            modified + std::time::Duration::from_secs(300),
+        ));
+        assert!(!is_cache_fresh_at(
+            &populated,
+            std::time::Duration::from_secs(3600),
+            modified + std::time::Duration::from_secs(7200),
+        ));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

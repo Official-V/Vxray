@@ -5,7 +5,10 @@ mod core;
 
 use core::manager::CoreManager;
 use core::settings::SettingsManager;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+pub static HANDING_OFF_TO_ELEVATED: AtomicBool = AtomicBool::new(false);
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -46,10 +49,12 @@ fn wait_for_parent_exit(parent_pid: u32) {
         };
         let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid);
         if handle != 0 {
-            let _ = WaitForSingleObject(handle, 4000);
+            let _ = WaitForSingleObject(handle, 15000);
             CloseHandle(handle);
+            // Brief settle so kernel finishes tearing down WebView2/single-instance handles.
+            std::thread::sleep(std::time::Duration::from_millis(100));
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
 }
@@ -59,28 +64,48 @@ fn wait_for_parent_exit(_parent_pid: u32) {
     std::thread::sleep(std::time::Duration::from_millis(300));
 }
 
-fn check_single_instance() -> bool {
+fn check_single_instance(elevate_parent_pid: Option<u32>) -> bool {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::time::Duration;
-    
-    if let Ok(mut stream) = TcpStream::connect_timeout(&"127.0.0.1:51337".parse().unwrap(), Duration::from_millis(500)) {
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-        if stream.write_all(b"WAKEUP_VXRAY").is_ok() {
-            let mut buf = [0u8; 32];
-            if let Ok(sz) = stream.read(&mut buf) {
-                let response = String::from_utf8_lossy(&buf[..sz]);
-                if response.starts_with("OK:") {
-                    if let Ok(pid) = response[3..].trim_end_matches('!').parse::<u32>() {
-                        #[cfg(windows)]
-                        unsafe {
-                            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+
+    let max_attempts = if elevate_parent_pid.is_some() { 50 } else { 1 };
+    let addr = "127.0.0.1:51337".parse().unwrap();
+
+    for attempt in 0..max_attempts {
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+            Ok(mut stream) => {
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                if stream.write_all(b"WAKEUP_VXRAY").is_ok() {
+                    let mut buf = [0u8; 32];
+                    if let Ok(sz) = stream.read(&mut buf) {
+                        let response = String::from_utf8_lossy(&buf[..sz]);
+                        if response.starts_with("EXITING") {
+                            if attempt + 1 < max_attempts {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                continue;
+                            }
+                            return false;
+                        }
+                        if response.starts_with("OK:") {
+                            if let Ok(pid) = response[3..].trim_end_matches('!').parse::<u32>() {
+                                if elevate_parent_pid == Some(pid) && attempt + 1 < max_attempts {
+                                    std::thread::sleep(std::time::Duration::from_millis(100));
+                                    continue;
+                                }
+                                #[cfg(windows)]
+                                unsafe {
+                                    windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+                                }
+                            }
+                            return true;
                         }
                     }
-                    return true;
                 }
+                return false;
             }
+            Err(_) => return false,
         }
     }
     false
@@ -88,15 +113,22 @@ fn check_single_instance() -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(idx) = args.iter().position(|a| a == "--wait-elevate") {
-        if let Some(pid) = args.get(idx + 1).and_then(|s| s.parse::<u32>().ok()) {
+    let elevate_parent_pid = args
+        .iter()
+        .position(|a| a == "--wait-elevate")
+        .and_then(|idx| args.get(idx + 1))
+        .and_then(|s| s.parse::<u32>().ok());
+    let has_wait_elevate = args.iter().any(|a| a == "--wait-elevate");
+
+    if has_wait_elevate {
+        if let Some(pid) = elevate_parent_pid {
             wait_for_parent_exit(pid);
         } else {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     }
 
-    if check_single_instance() {
+    if check_single_instance(elevate_parent_pid) {
         std::process::exit(0);
     }
 
@@ -110,7 +142,11 @@ fn main() {
         let is_autostart_launch = args.iter().any(|arg| arg == "--autostart");
         if !is_autostart_launch {
             let _ = commands::sync_windows_autostart(settings_manager.settings.ui.auto_start);
-            CoreManager::deduplicate_firewall_rules();
+            if !has_wait_elevate {
+                std::thread::spawn(|| {
+                    CoreManager::deduplicate_firewall_rules();
+                });
+            }
         }
     }
 
@@ -136,6 +172,10 @@ fn main() {
                             let mut buf = [0u8; 12];
                             let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(500)));
                             if s.read_exact(&mut buf).is_ok() && &buf == b"WAKEUP_VXRAY" {
+                                if HANDING_OFF_TO_ELEVATED.load(Ordering::SeqCst) {
+                                    let _ = s.write_all(b"EXITING!");
+                                    continue;
+                                }
                                 let pid = std::process::id();
                                 let response = format!("OK:{}!", pid);
                                 let _ = s.write_all(response.as_bytes());

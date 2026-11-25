@@ -1744,6 +1744,67 @@ pub fn set_auto_reconnect(
     Ok(())
 }
 
+/// Strips `RUNASADMIN` from an `AppCompatFlags\Layers` flag string while preserving
+/// any unrelated compatibility flags. Returns `None` if no real flags remain.
+fn strip_runasadmin_flag(flags: &str) -> Option<String> {
+    let tokens: Vec<&str> = flags
+        .split_whitespace()
+        .filter(|t| !t.eq_ignore_ascii_case("RUNASADMIN"))
+        .collect();
+    if tokens.iter().any(|t| *t != "~") {
+        Some(tokens.join(" "))
+    } else {
+        None
+    }
+}
+
+/// Removes `RUNASADMIN` compatibility layer flags for our executable if present,
+/// because forcing `RUNASADMIN` causes Windows `HKCU\...\Run` and non-elevated
+/// `CreateProcess` (like installer Finish launch) to fail with `ERROR_ELEVATION_REQUIRED`.
+#[cfg(windows)]
+fn clear_runasadmin_compat_flag(exe_path: &std::path::Path) {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let exe_str = exe_path.to_string_lossy();
+    let subkey = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let hive = RegKey::predef(root);
+        let Ok(layers) = hive.open_subkey_with_flags(subkey, KEY_READ | KEY_SET_VALUE) else {
+            continue;
+        };
+        let matching_names: Vec<(String, String)> = layers
+            .enum_values()
+            .filter_map(|item| item.ok())
+            .filter_map(|(name, _)| {
+                if !name.eq_ignore_ascii_case(&exe_str) {
+                    return None;
+                }
+                let flags: String = layers.get_value(&name).ok()?;
+                Some((name, flags))
+            })
+            .collect();
+
+        for (name, flags) in matching_names {
+            if !flags
+                .split_whitespace()
+                .any(|t| t.eq_ignore_ascii_case("RUNASADMIN"))
+            {
+                continue;
+            }
+            match strip_runasadmin_flag(&flags) {
+                Some(updated) => {
+                    let _ = layers.set_value(&name, &updated);
+                }
+                None => {
+                    let _ = layers.delete_value(&name);
+                }
+            }
+        }
+    }
+}
+
 /// Synchronizes Windows startup registration using the standard user `Run` key only.
 /// Cleans up any legacy `VxrayAutoStart` scheduled task if present so we avoid
 /// TaskCache registry bloat, battery-mode blocks, and dual-launch races.
@@ -1761,6 +1822,7 @@ pub fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
     if enabled {
         let exe_path = std::env::current_exe()
             .map_err(|e| format!("Failed to resolve executable path: {}", e))?;
+        clear_runasadmin_compat_flag(&exe_path);
         let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
         run_key
             .set_value("Vxray", &exe_str)
@@ -2023,9 +2085,12 @@ pub async fn switch_tun_mode(
 
 #[tauri::command]
 pub fn restart_as_admin(
+    app: tauri::AppHandle,
     core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
     settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
 ) -> Result<(), String> {
+    use tauri::Manager;
+
     if let Ok(s) = settings.lock() {
         let _ = s.save();
         s.flush_stats_if_dirty();
@@ -2034,41 +2099,68 @@ pub fn restart_as_admin(
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
 
     // Launch elevated instance FIRST; only tear down and exit if UAC actually succeeded.
-    // Passing `--wait-elevate <pid>` lets the elevated instance wait cleanly for our exit
-    // without committing suicide when the user declines or times out on UAC.
+    // Keep `--autostart` ONLY if this process auto-started AND the user never opened the window;
+    // when turning on TUN in a visible window, always show the elevated window afterward.
     #[cfg(target_os = "windows")]
     {
         let mut params = format!("--wait-elevate {}", std::process::id());
-        if std::env::args().any(|a| a == "--autostart") {
+        let was_autostart = std::env::args().any(|a| a == "--autostart");
+        let window_visible = app
+            .get_webview_window("main")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(true);
+        if was_autostart && !window_visible {
             params.push_str(" --autostart");
         }
-        let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let params_wide: Vec<u16> = std::ffi::OsStr::new(&params)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let verb: Vec<u16> = std::ffi::OsStr::new("runas")
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
 
-        let hinst = unsafe {
+        let exe_clone = exe.clone();
+        let dir_clone = exe.parent().map(|p| p.to_path_buf());
+
+        // Run ShellExecuteW on a fresh STA thread so prior COM apartment state (e.g. WebView2/tokio)
+        // never produces RPC_E_CHANGED_MODE or stalls Shell elevation verbs.
+        let hinst = std::thread::spawn(move || unsafe {
             let _ = windows_sys::Win32::System::Com::CoInitializeEx(
                 std::ptr::null(),
                 (windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED
                     | windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE) as u32,
             );
-            windows_sys::Win32::UI::Shell::ShellExecuteW(
+            let exe_wide: Vec<u16> = exe_clone
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let params_wide: Vec<u16> = std::ffi::OsStr::new(&params)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let dir_wide: Option<Vec<u16>> = dir_clone
+                .as_ref()
+                .map(|p| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect());
+            let verb: Vec<u16> = std::ffi::OsStr::new("runas")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+
+            let res = windows_sys::Win32::UI::Shell::ShellExecuteW(
                 0 as isize,
                 verb.as_ptr(),
                 exe_wide.as_ptr(),
                 params_wide.as_ptr(),
-                std::ptr::null(),
+                dir_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
                 windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
-            )
-        };
+            );
+            windows_sys::Win32::System::Com::CoUninitialize();
+            res
+        })
+        .join()
+        .map_err(|_| "Elevation launcher thread panicked".to_string())?;
+
         if hinst <= 32 {
             return Err(format!("Elevation cancelled or failed (code {})", hinst));
+        }
+
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
         }
     }
 
@@ -2078,6 +2170,14 @@ pub fn restart_as_admin(
             .arg(&exe)
             .spawn()
             .map_err(|e| e.to_string())?;
+    }
+
+    // Signal TCP wakeup probe and release single-instance locks immediately so the
+    // elevated child never mistakes this exiting process for an active instance.
+    crate::HANDING_OFF_TO_ELEVATED.store(true, std::sync::atomic::Ordering::SeqCst);
+    tauri_plugin_single_instance::destroy(&app);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.destroy();
     }
 
     // Elevated replacement is launching cleanly; tear down active cores, routes, and proxy before exit.
@@ -2257,10 +2357,21 @@ pub async fn browse_executable() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub async fn detect_installed_apps() -> Result<Vec<crate::core::apps::DetectedApp>, String> {
-    tokio::task::spawn_blocking(crate::core::apps::detect_installed_apps)
-        .await
-        .map_err(|e| format!("application scan failed: {e}"))
+pub async fn detect_installed_apps(
+    force: Option<bool>,
+) -> Result<Vec<crate::core::apps::DetectedApp>, String> {
+    let force_scan = force.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if force_scan {
+            crate::core::apps::detect_installed_apps()
+        } else {
+            crate::core::apps::detect_installed_apps_if_stale(
+                std::time::Duration::from_secs(crate::core::apps::APP_CACHE_MAX_AGE_SECS),
+            )
+        }
+    })
+    .await
+    .map_err(|e| format!("application scan failed: {e}"))
 }
 
 #[tauri::command]
@@ -2367,4 +2478,28 @@ pub async fn test_all_tcp_ping(
         }
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_runasadmin_flag;
+
+    #[test]
+    fn strip_runasadmin_removes_standalone_flag() {
+        assert_eq!(strip_runasadmin_flag("~ RUNASADMIN"), None);
+        assert_eq!(strip_runasadmin_flag("RUNASADMIN"), None);
+        assert_eq!(strip_runasadmin_flag("  ~   runasadmin  "), None);
+    }
+
+    #[test]
+    fn strip_runasadmin_preserves_other_compat_flags() {
+        assert_eq!(
+            strip_runasadmin_flag("~ RUNASADMIN HIGHDPIAWARE"),
+            Some("~ HIGHDPIAWARE".to_string())
+        );
+        assert_eq!(
+            strip_runasadmin_flag("HIGHDPIAWARE"),
+            Some("HIGHDPIAWARE".to_string())
+        );
+    }
 }

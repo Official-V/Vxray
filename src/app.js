@@ -3757,33 +3757,38 @@ function switchRoutingSubTab(mode, subTab) {
 const recommendedLoaded = { bypass: false, proxy: false };
 let recommendedCache = null;
 let recommendedScan = null;
+let recommendedFreshChecked = false;
 
 // The scan is slow and its result does not depend on the mode, so one in-flight promise
 // serves both halves. Rendering from a cache that is still null is what made the chips
 // vanish: any rules refresh landing during the scan repainted them from an empty list and
 // nothing ever put them back, so the Applications half looked broken until a restart.
 //
-// The previous launch's result is read from disk first so the pane paints immediately; the
-// fresh scan then swaps in whatever has changed. Without the disk read the half is empty for
-// the seconds the scan takes on every open.
-function scanRecommendedApps() {
-  if (recommendedScan) return recommendedScan;
-  recommendedScan = invoke('cached_installed_apps')
-    .catch(e => {
-      console.error('Failed to read the cached app list:', e);
-      return null;
-    })
-    .then(cached => {
-      if (cached && cached.length) {
-        recommendedCache = cached;
-        repaintRecommended();
-      }
-    })
-    .then(() => invoke('detect_installed_apps').catch(e => {
+// At startup only the tiny cached JSON file is loaded (zero disk/registry crawl). When the
+// user opens the Applications pane, a stale/missing cache triggers a single background scan.
+function scanRecommendedApps(force = false) {
+  if (recommendedScan && !force) return recommendedScan;
+  const loadCache = recommendedCache && !force
+    ? Promise.resolve()
+    : invoke('cached_installed_apps')
+        .catch(e => {
+          console.error('Failed to read the cached app list:', e);
+          return null;
+        })
+        .then(cached => {
+          if (cached && cached.length) {
+            recommendedCache = cached;
+            repaintRecommended();
+          }
+        });
+
+  recommendedScan = loadCache
+    .then(() => invoke('detect_installed_apps', { force }).catch(e => {
       console.error('Failed to detect installed apps:', e);
-      return [];
+      return recommendedCache || [];
     }))
     .then(apps => {
+      recommendedFreshChecked = true;
       recommendedCache = apps;
       repaintRecommended();
       return apps;
@@ -3817,26 +3822,34 @@ async function loadRecommendedApps(mode) {
   if (!host) return;
   if (!recommendedLoaded[mode]) {
     recommendedLoaded[mode] = true;
-    renderRecommendedPlaceholder(host);
-    scanRecommendedApps();
+    if (recommendedCache) repaintRecommended();
+    else renderRecommendedPlaceholder(host);
+  }
+  if (!recommendedFreshChecked) {
+    scanRecommendedApps(false);
     return;
   }
   // Coming back to a half that finished scanning while it was hidden.
   repaintRecommended();
 }
 
-// The scan's result does not depend on the mode, so both halves are primed once at startup
-// rather than on first visit. Loading only the half a user happened to open first left the
-// other one empty, which read as "proxy-only mode does not suggest any applications" -- the
-// chips are there, they were simply never fetched for that half.
+// Load cached recommendations once at startup with zero disk/registry scan so first open
+// of either Applications half paints immediately without causing a startup CPU/disk spike.
 function primeRecommendedApps() {
-  if (recommendedScan) return;
-  ['bypass', 'proxy'].forEach(mode => {
-    recommendedLoaded[mode] = true;
-    const host = document.getElementById(mode + '-recommended');
-    if (host) renderRecommendedPlaceholder(host);
-  });
-  scanRecommendedApps();
+  invoke('cached_installed_apps')
+    .catch(e => {
+      console.error('Failed to read the cached app list:', e);
+      return null;
+    })
+    .then(cached => {
+      if (cached && cached.length) {
+        recommendedCache = cached;
+        ['bypass', 'proxy'].forEach(mode => {
+          recommendedLoaded[mode] = true;
+        });
+        repaintRecommended();
+      }
+    });
 }
 
 function renderRecommendedInto(host, mode, apps) {

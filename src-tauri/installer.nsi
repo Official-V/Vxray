@@ -249,7 +249,23 @@ Var AppStartMenuFolder
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_FINISH
 
+; Clear forced RUNASADMIN compat layer if previously set so Windows Run autostart
+; and RunAsUser finish launch are not blocked with ERROR_ELEVATION_REQUIRED.
+Function ClearRunAsAdminCompatFlag
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${If} $0 == "~ RUNASADMIN"
+  ${OrIf} $0 == "RUNASADMIN"
+    DeleteRegValue HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${EndIf}
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${If} $0 == "~ RUNASADMIN"
+  ${OrIf} $0 == "RUNASADMIN"
+    DeleteRegValue HKLM "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${EndIf}
+FunctionEnd
+
 Function RunMainBinary
+  Call ClearRunAsAdminCompatFlag
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
 FunctionEnd
 
@@ -625,6 +641,7 @@ Function .onInstSuccess
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $R0
+      Call ClearRunAsAdminCompatFlag
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}

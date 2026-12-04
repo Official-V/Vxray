@@ -2558,10 +2558,11 @@ async function handleTunToggle() {
         // overlay comes down, the switch goes back to the state the backend is actually in, and
         // the dashboard is not left pinned on a spinner for a restart that will not happen.
         setTimeout(() => {
-          invoke('restart_as_admin').catch((e) => {
+          invoke('restart_as_admin').catch(async (e) => {
             log(t('log.tun_elevation_failed', null, {err: e}));
             overlay.remove();
-            syncTunSwitchFromBackend();
+            try { await invoke('toggle_tun', { enabled: false }); } catch (_) {}
+            await syncTunSwitchFromBackend();
             if (isRunning || isConnecting) updateSmartDash('connected');
           });
         }, 3000);

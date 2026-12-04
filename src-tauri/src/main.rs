@@ -5,10 +5,11 @@ mod core;
 
 use core::manager::CoreManager;
 use core::settings::SettingsManager;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
 pub static HANDING_OFF_TO_ELEVATED: AtomicBool = AtomicBool::new(false);
+static JOB_HANDLE: AtomicIsize = AtomicIsize::new(0);
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -36,8 +37,120 @@ fn setup_job_object() {
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             );
             AssignProcessToJobObject(job, GetCurrentProcess());
+            JOB_HANDLE.store(job, Ordering::SeqCst);
         }
     }
+}
+
+/// Toggles `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on the process job object.
+/// Only used as a fallback when an outer job blocks `CREATE_BREAKAWAY_FROM_JOB`.
+pub fn set_job_kill_on_close(enabled: bool) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        let job = JOB_HANDLE.load(Ordering::SeqCst);
+        if job != 0 {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = if enabled {
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            } else {
+                JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            };
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = enabled;
+}
+
+fn parse_handoff_args(args: &[String]) -> (u32, bool) {
+    let parent_pid = args
+        .iter()
+        .position(|a| a == "--elevator-handoff")
+        .and_then(|idx| args.get(idx + 1))
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let forward_autostart = args.iter().any(|a| a == "--autostart");
+    (parent_pid, forward_autostart)
+}
+
+/// Runs inside a breakaway helper (`--elevator-handoff <parent_pid> [--autostart]`)
+/// completely outside the parent's `KILL_ON_JOB_CLOSE` job object so Windows Appinfo
+/// does not assign the elevated child into the exiting parent's job.
+#[cfg(windows)]
+fn run_elevator_handoff(args: &[String]) -> ! {
+    use std::io::Write;
+    use std::os::windows::ffi::OsStrExt;
+
+    let (parent_pid, forward_autostart) = parse_handoff_args(args);
+
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            println!("ERR:{}", e);
+            let _ = std::io::stdout().flush();
+            std::process::exit(0);
+        }
+    };
+    let dir = exe.parent().map(|p| p.to_path_buf());
+    let mut params = format!("--wait-elevate {}", parent_pid);
+    if forward_autostart {
+        params.push_str(" --autostart");
+    }
+
+    let hinst = unsafe {
+        let _ = windows_sys::Win32::System::Com::CoInitializeEx(
+            std::ptr::null(),
+            (windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED
+                | windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE) as u32,
+        );
+        let exe_wide: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let params_wide: Vec<u16> = std::ffi::OsStr::new(&params)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dir_wide: Option<Vec<u16>> = dir
+            .as_ref()
+            .map(|p| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect());
+        let verb: Vec<u16> = std::ffi::OsStr::new("runas")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let res = windows_sys::Win32::UI::Shell::ShellExecuteW(
+            0 as isize,
+            verb.as_ptr(),
+            exe_wide.as_ptr(),
+            params_wide.as_ptr(),
+            dir_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
+        );
+        windows_sys::Win32::System::Com::CoUninitialize();
+        res
+    };
+
+    if hinst > 32 {
+        println!("OK");
+        let _ = std::io::stdout().flush();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    } else {
+        println!("ERR:{}", hinst);
+        let _ = std::io::stdout().flush();
+    }
+    std::process::exit(0);
 }
 
 #[cfg(windows)]
@@ -113,6 +226,11 @@ fn check_single_instance(elevate_parent_pid: Option<u32>) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--elevator-handoff") {
+        run_elevator_handoff(&args);
+    }
+
     let elevate_parent_pid = args
         .iter()
         .position(|a| a == "--wait-elevate")
@@ -374,4 +492,27 @@ fn main() {
             crate::core::update::open_external_url])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_handoff_args;
+
+    #[test]
+    fn parse_handoff_args_extracts_pid_and_autostart() {
+        let a = vec![
+            "vxray-rust.exe".to_string(),
+            "--elevator-handoff".to_string(),
+            "4242".to_string(),
+        ];
+        assert_eq!(parse_handoff_args(&a), (4242, false));
+
+        let b = vec![
+            "vxray-rust.exe".to_string(),
+            "--elevator-handoff".to_string(),
+            "9001".to_string(),
+            "--autostart".to_string(),
+        ];
+        assert_eq!(parse_handoff_args(&b), (9001, true));
+    }
 }

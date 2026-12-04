@@ -2084,7 +2084,7 @@ pub async fn switch_tun_mode(
 }
 
 #[tauri::command]
-pub fn restart_as_admin(
+pub async fn restart_as_admin(
     app: tauri::AppHandle,
     core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
     settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
@@ -2098,66 +2098,118 @@ pub fn restart_as_admin(
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
 
-    // Launch elevated instance FIRST; only tear down and exit if UAC actually succeeded.
-    // Keep `--autostart` ONLY if this process auto-started AND the user never opened the window;
-    // when turning on TUN in a visible window, always show the elevated window afterward.
+    // Launch elevated replacement OUTSIDE our KILL_ON_JOB_CLOSE job object via a
+    // breakaway `--elevator-handoff` helper, while keeping this process alive until UAC
+    // succeeds so declining UAC keeps Vxray open cleanly.
+    // Keep `--autostart` ONLY if this process auto-started AND the window is still hidden.
     #[cfg(target_os = "windows")]
     {
-        let mut params = format!("--wait-elevate {}", std::process::id());
+        use std::io::{BufRead, BufReader};
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let my_pid = std::process::id();
         let was_autostart = std::env::args().any(|a| a == "--autostart");
         let window_visible = app
             .get_webview_window("main")
             .and_then(|w| w.is_visible().ok())
             .unwrap_or(true);
-        if was_autostart && !window_visible {
-            params.push_str(" --autostart");
-        }
-
+        let forward_autostart = was_autostart && !window_visible;
         let exe_clone = exe.clone();
-        let dir_clone = exe.parent().map(|p| p.to_path_buf());
 
-        // Run ShellExecuteW on a fresh STA thread so prior COM apartment state (e.g. WebView2/tokio)
-        // never produces RPC_E_CHANGED_MODE or stalls Shell elevation verbs.
-        let hinst = std::thread::spawn(move || unsafe {
-            let _ = windows_sys::Win32::System::Com::CoInitializeEx(
-                std::ptr::null(),
-                (windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED
-                    | windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE) as u32,
-            );
-            let exe_wide: Vec<u16> = exe_clone
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let params_wide: Vec<u16> = std::ffi::OsStr::new(&params)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let dir_wide: Option<Vec<u16>> = dir_clone
-                .as_ref()
-                .map(|p| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect());
-            let verb: Vec<u16> = std::ffi::OsStr::new("runas")
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-            let res = windows_sys::Win32::UI::Shell::ShellExecuteW(
-                0 as isize,
-                verb.as_ptr(),
-                exe_wide.as_ptr(),
-                params_wide.as_ptr(),
-                dir_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
-                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
-            );
-            windows_sys::Win32::System::Com::CoUninitialize();
-            res
+            let mut cmd = Command::new(&exe_clone);
+            cmd.args(["--elevator-handoff", &my_pid.to_string()]);
+            if forward_autostart {
+                cmd.arg("--autostart");
+            }
+            cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let line = child
+                        .stdout
+                        .take()
+                        .and_then(|out| {
+                            let mut reader = BufReader::new(out);
+                            let mut s = String::new();
+                            reader.read_line(&mut s).ok().map(|_| s)
+                        })
+                        .unwrap_or_default();
+                    let trimmed = line.trim();
+                    if trimmed == "OK" {
+                        return Ok(());
+                    }
+                    let _ = child.wait();
+                    if let Some(code) = trimmed.strip_prefix("ERR:") {
+                        return Err(format!("Elevation cancelled or failed (code {})", code));
+                    }
+                    return Err("Elevation helper exited unexpectedly".to_string());
+                }
+                Err(_) => {
+                    // Fallback when an outer job forbids CREATE_BREAKAWAY_FROM_JOB:
+                    // clear KILL_ON_JOB_CLOSE on our own job so exit(0) does not kill the child.
+                    crate::set_job_kill_on_close(false);
+                }
+            }
+
+            let mut params = format!("--wait-elevate {}", my_pid);
+            if forward_autostart {
+                params.push_str(" --autostart");
+            }
+            let dir_clone = exe_clone.parent().map(|p| p.to_path_buf());
+            let hinst = unsafe {
+                let _ = windows_sys::Win32::System::Com::CoInitializeEx(
+                    std::ptr::null(),
+                    (windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED
+                        | windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE)
+                        as u32,
+                );
+                let exe_wide: Vec<u16> = exe_clone
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let params_wide: Vec<u16> = std::ffi::OsStr::new(&params)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let dir_wide: Option<Vec<u16>> = dir_clone.as_ref().map(|p| {
+                    p.as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect()
+                });
+                let verb: Vec<u16> = std::ffi::OsStr::new("runas")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+
+                let res = windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    0 as isize,
+                    verb.as_ptr(),
+                    exe_wide.as_ptr(),
+                    params_wide.as_ptr(),
+                    dir_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
+                );
+                windows_sys::Win32::System::Com::CoUninitialize();
+                res
+            };
+            if hinst <= 32 {
+                crate::set_job_kill_on_close(true);
+                return Err(format!("Elevation cancelled or failed (code {})", hinst));
+            }
+            Ok(())
         })
-        .join()
-        .map_err(|_| "Elevation launcher thread panicked".to_string())?;
-
-        if hinst <= 32 {
-            return Err(format!("Elevation cancelled or failed (code {})", hinst));
-        }
+        .await
+        .map_err(|e| format!("Elevation launcher failed: {}", e))??;
 
         unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
@@ -2172,12 +2224,24 @@ pub fn restart_as_admin(
             .map_err(|e| e.to_string())?;
     }
 
-    // Signal TCP wakeup probe and release single-instance locks immediately so the
-    // elevated child never mistakes this exiting process for an active instance.
+    // Signal TCP wakeup probe and release single-instance locks on the owning main thread
+    // so ReleaseMutex / DestroyWindow succeed reliably before we exit.
     crate::HANDING_OFF_TO_ELEVATED.store(true, std::sync::atomic::Ordering::SeqCst);
-    tauri_plugin_single_instance::destroy(&app);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.destroy();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let app_for_main = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            tauri_plugin_single_instance::destroy(&app_for_main);
+            if let Some(window) = app_for_main.get_webview_window("main") {
+                let _ = window.hide();
+            }
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.recv_timeout(std::time::Duration::from_millis(800));
+    } else {
+        tauri_plugin_single_instance::destroy(&app);
     }
 
     // Elevated replacement is launching cleanly; tear down active cores, routes, and proxy before exit.

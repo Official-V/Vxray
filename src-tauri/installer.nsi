@@ -510,6 +510,7 @@ Section Install
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (stat-tracker.exe)"'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-core.exe)"'
   nsExec::Exec 'schtasks /Delete /F /TN "VxrayAutoStart"'
+  Call ClearRunAsAdminCompatFlag
 
   ; The force-kill above gives the app no chance to run its own teardown, so a session that was
   ; connected goes down with ProxyEnable still pointing at a port nothing will ever answer on.

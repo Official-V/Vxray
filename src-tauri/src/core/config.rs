@@ -28,7 +28,15 @@ fn sanitize_local_dns(dns: &str) -> String {
 }
 
 pub fn decode_base64_content(content: &str) -> String {
-    let mut padded = content.replace("-", "+").replace("_", "/");
+    let cleaned: String = content
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let mut padded = cleaned.replace('-', "+").replace('_', "/");
     match padded.len() % 4 {
         2 => padded.push_str("=="),
         3 => padded.push_str("="),
@@ -41,12 +49,250 @@ pub fn decode_base64_content(content: &str) -> String {
         }
     }
 
-    if let Ok(decoded) = general_purpose::URL_SAFE.decode(&padded) {
+    if let Ok(decoded) = general_purpose::URL_SAFE.decode(&cleaned) {
+        if let Ok(s) = String::from_utf8(decoded) {
+            return s;
+        }
+    }
+    if let Ok(decoded) = general_purpose::URL_SAFE_NO_PAD.decode(&cleaned.trim_end_matches('=')) {
         if let Ok(s) = String::from_utf8(decoded) {
             return s;
         }
     }
     String::new()
+}
+
+pub fn is_supported_proxy_link(link: &str) -> bool {
+    let lower = link.trim().to_ascii_lowercase();
+    lower.starts_with("vless://")
+        || lower.starts_with("vmess://")
+        || lower.starts_with("ss://")
+        || lower.starts_with("trojan://")
+        || lower.starts_with("hysteria2://")
+        || lower.starts_with("hy2://")
+        || lower.starts_with("tuic://")
+}
+
+/// Extracts proxy URI links from raw subscription text (plain lines, base64,
+/// URL-safe base64 with/without newlines, or Xray JSON array / single object).
+pub fn extract_subscription_links(content: &str) -> Vec<String> {
+    let trimmed = content.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    fn links_from_text(text: &str) -> Vec<String> {
+        let t = text.trim_start_matches('\u{feff}').trim();
+        if t.is_empty() {
+            return Vec::new();
+        }
+        // JSON array of Xray configs or a single Xray config object
+        if t.starts_with('[') {
+            if let Ok(arr) = serde_json::from_str::<Vec<Value>>(t) {
+                let converted: Vec<String> = arr.iter().filter_map(xray_config_to_link).collect();
+                if !converted.is_empty() {
+                    return converted;
+                }
+            }
+        } else if t.starts_with('{') {
+            if let Ok(obj) = serde_json::from_str::<Value>(t) {
+                if let Some(link) = xray_config_to_link(&obj) {
+                    return vec![link];
+                }
+            }
+        }
+
+        t.lines()
+            .map(|l| l.trim())
+            .filter(|l| is_supported_proxy_link(l))
+            .map(|l| l.to_string())
+            .collect()
+    }
+
+    // 1. Try decoding base64 first (most standard V2Ray/Marzban/PasarGuard/3x-ui subs)
+    let decoded = decode_base64_content(trimmed);
+    if !decoded.is_empty() {
+        let from_decoded = links_from_text(&decoded);
+        if !from_decoded.is_empty() {
+            return from_decoded;
+        }
+    }
+
+    // 2. Fall back to parsing the raw text (plain URI lines or Xray JSON)
+    links_from_text(trimmed)
+}
+
+fn build_dns_a_query(host: &str, txid: u16) -> Option<Vec<u8>> {
+    let host = host.trim().trim_end_matches('.');
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    let mut pkt = Vec::with_capacity(64);
+    pkt.extend_from_slice(&txid.to_be_bytes());
+    pkt.extend_from_slice(&[0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0x00);
+    pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]); // QTYPE=A, QCLASS=IN
+    Some(pkt)
+}
+
+fn skip_dns_name(buf: &[u8], mut pos: usize) -> Option<usize> {
+    let mut hops = 0usize;
+    while pos < buf.len() {
+        let len = buf[pos];
+        if len == 0 {
+            return Some(pos + 1);
+        }
+        if (len & 0xC0) == 0xC0 {
+            if pos + 2 > buf.len() {
+                return None;
+            }
+            return Some(pos + 2);
+        }
+        pos += 1 + (len as usize);
+        hops += 1;
+        if hops > 128 {
+            return None;
+        }
+    }
+    None
+}
+
+fn parse_dns_a_response(buf: &[u8], expected_txid: u16) -> Option<String> {
+    if buf.len() < 12 {
+        return None;
+    }
+    if u16::from_be_bytes([buf[0], buf[1]]) != expected_txid {
+        return None;
+    }
+    // Must be a response (QR=1) with RCODE=0
+    if (buf[2] & 0x80) == 0 || (buf[3] & 0x0F) != 0 {
+        return None;
+    }
+    let qdcount = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+    let ancount = u16::from_be_bytes([buf[6], buf[7]]) as usize;
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        pos = skip_dns_name(buf, pos)?;
+        if pos + 4 > buf.len() {
+            return None;
+        }
+        pos += 4;
+    }
+    for _ in 0..ancount {
+        pos = skip_dns_name(buf, pos)?;
+        if pos + 10 > buf.len() {
+            return None;
+        }
+        let rtype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+        let rclass = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]);
+        let rdlength = u16::from_be_bytes([buf[pos + 8], buf[pos + 9]]) as usize;
+        pos += 10;
+        if pos + rdlength > buf.len() {
+            return None;
+        }
+        if rtype == 1 && rclass == 1 && rdlength == 4 {
+            return Some(format!(
+                "{}.{}.{}.{}",
+                buf[pos],
+                buf[pos + 1],
+                buf[pos + 2],
+                buf[pos + 3]
+            ));
+        }
+        pos += rdlength;
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn get_physical_gateway_for_dns() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let output = std::process::Command::new("route")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["print", "0.0.0.0"])
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 4 && parts[0] == "0.0.0.0" && parts[1] == "0.0.0.0" {
+            let gw = parts[2];
+            if gw != "On-link"
+                && gw != "172.19.0.1"
+                && gw != "127.0.0.1"
+                && gw.parse::<std::net::Ipv4Addr>().is_ok()
+            {
+                return Some(gw.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn get_physical_gateway_for_dns() -> Option<String> {
+    None
+}
+
+fn resolve_host_ipv4_via_udp(host: &str, dns_ip: &str) -> Option<String> {
+    let txid: u16 = 0x5678;
+    let query = build_dns_a_query(host, txid)?;
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(900)));
+    let _ = sock.set_write_timeout(Some(std::time::Duration::from_millis(900)));
+    sock.send_to(&query, (dns_ip, 53)).ok()?;
+    let mut buf = [0u8; 512];
+    let (n, _) = sock.recv_from(&mut buf).ok()?;
+    parse_dns_a_response(&buf[..n], txid)
+}
+
+/// Resolves a proxy server hostname to an IPv4 address quickly and safely.
+/// When TUN mode is active (especially during a seamless server switch away from a
+/// dead server), queries the local LAN gateway over UDP/53 first so resolution
+/// bypasses Wintun and never stalls on the old proxy connection.
+fn resolve_server_host_ip(host: &str, port: u16, tun_mode: bool) -> String {
+    if is_ip_address(host) {
+        return host.to_string();
+    }
+    if tun_mode {
+        if let Some(gw) = get_physical_gateway_for_dns() {
+            if let Some(ip) = resolve_host_ipv4_via_udp(host, &gw) {
+                return ip;
+            }
+        }
+    }
+
+    let host_owned = host.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::net::ToSocketAddrs;
+        let resolved = (host_owned.as_str(), port).to_socket_addrs().ok().and_then(|iter| {
+            let addrs: Vec<std::net::SocketAddr> = iter.collect();
+            addrs
+                .iter()
+                .find(|a| a.is_ipv4())
+                .or_else(|| addrs.first())
+                .map(|a| a.ip().to_string())
+        });
+        let _ = tx.send(resolved);
+    });
+    let timeout = if tun_mode {
+        std::time::Duration::from_millis(1800)
+    } else {
+        std::time::Duration::from_millis(3000)
+    };
+    rx.recv_timeout(timeout)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| host.to_string())
 }
 
 pub fn is_ip_address(addr: &str) -> bool {
@@ -1641,38 +1887,102 @@ pub fn xray_config_to_link(config: &Value) -> Option<String> {
     let fragment = if remark.is_empty() { String::new() } else { format!("#{}", urlencoding::encode(remark)) };
 
     match proto {
+        "vless" => {
+            let vnext = settings.get("vnext")?.as_array()?.first()?;
+            let addr = vnext.get("address")?.as_str()?;
+            let port = vnext.get("port")?.as_u64()?;
+            let user = vnext.get("users")?.as_array()?.first()?;
+            let id = user.get("id")?.as_str()?;
+
+            let mut query = vec![];
+            if let Some(enc) = user.get("encryption").and_then(|v| v.as_str()) {
+                if !enc.is_empty() {
+                    query.push(format!("encryption={}", urlencoding::encode(enc)));
+                }
+            }
+            if let Some(flow) = user.get("flow").and_then(|v| v.as_str()) {
+                if !flow.is_empty() {
+                    query.push(format!("flow={}", urlencoding::encode(flow)));
+                }
+            }
+            append_xray_stream_query(stream, &mut query);
+            let q_str = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
+            Some(format!("vless://{}@{}:{}{}{}", id, addr, port, q_str, fragment))
+        }
+        "vmess" => {
+            use base64::Engine;
+            let vnext = settings.get("vnext")?.as_array()?.first()?;
+            let addr = vnext.get("address")?.as_str()?;
+            let port = vnext.get("port")?.as_u64()?;
+            let user = vnext.get("users")?.as_array()?.first()?;
+            let id = user.get("id")?.as_str()?;
+            let aid = user.get("alterId").and_then(|v| v.as_u64()).unwrap_or(0);
+            let scy = user.get("security").and_then(|v| v.as_str()).unwrap_or("auto");
+
+            let net = stream.and_then(|s| s.get("network")).and_then(|v| v.as_str()).unwrap_or("tcp");
+            let sec = stream.and_then(|s| s.get("security")).and_then(|v| v.as_str()).unwrap_or("none");
+            let sni = stream
+                .and_then(|s| s.get("tlsSettings"))
+                .and_then(|t| t.get("serverName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let fp = stream
+                .and_then(|s| s.get("tlsSettings"))
+                .and_then(|t| t.get("fingerprint"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let (host, path) = extract_xray_transport_host_path(stream, net);
+            let header_type = if net == "tcp" {
+                stream
+                    .and_then(|s| s.get("tcpSettings"))
+                    .and_then(|t| t.get("header"))
+                    .and_then(|h| h.get("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("none")
+            } else {
+                "none"
+            };
+
+            let vmess_obj = json!({
+                "v": "2",
+                "ps": remark,
+                "add": addr,
+                "port": port.to_string(),
+                "id": id,
+                "aid": aid.to_string(),
+                "scy": scy,
+                "net": net,
+                "type": header_type,
+                "host": host,
+                "path": path,
+                "tls": if sec == "tls" { "tls" } else { "" },
+                "sni": sni,
+                "fp": fp
+            });
+            let b64 = base64::engine::general_purpose::STANDARD.encode(vmess_obj.to_string().as_bytes());
+            Some(format!("vmess://{}", b64))
+        }
         "trojan" => {
             let servers = settings.get("servers")?.as_array()?;
             let server = servers.first()?;
             let addr = server.get("address")?.as_str()?;
             let port = server.get("port")?.as_u64()?;
-            let users = server.get("users")?.as_array()?;
-            let password = users.first()?.get("password")?.as_str()?;
+            let password = server
+                .get("password")
+                .and_then(|p| p.as_str())
+                .or_else(|| {
+                    server
+                        .get("users")
+                        .and_then(|u| u.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|u| u.get("password"))
+                        .and_then(|p| p.as_str())
+                })?;
 
             let mut query = vec![];
-            if let Some(stream) = stream {
-                if let Some(net) = stream.get("network").and_then(|n| n.as_str()) {
-                    query.push(format!("type={}", net));
-                }
-                if let Some(sec) = stream.get("security").and_then(|s| s.as_str()) {
-                    query.push(format!("security={}", sec));
-                }
-                if let Some(tls) = stream.get("tlsSettings") {
-                    if let Some(sni) = tls.get("serverName").and_then(|s| s.as_str()) {
-                        query.push(format!("sni={}", sni));
-                    }
-                }
-                if let Some(ws) = stream.get("wsSettings") {
-                    if let Some(p) = ws.get("path").and_then(|s| s.as_str()) {
-                        query.push(format!("path={}", urlencoding::encode(p)));
-                    }
-                    if let Some(h) = ws.get("host").and_then(|s| s.as_str()) {
-                        query.push(format!("host={}", urlencoding::encode(h)));
-                    }
-                }
-            }
+            append_xray_stream_query(stream, &mut query);
             let q_str = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
-            Some(format!("trojan://{}@{}:{}{}{}", password, addr, port, q_str, fragment))
+            Some(format!("trojan://{}@{}:{}{}{}", urlencoding::encode(password), addr, port, q_str, fragment))
         }
         "shadowsocks" => {
             use base64::Engine;
@@ -1687,6 +1997,133 @@ pub fn xray_config_to_link(config: &Value) -> Option<String> {
             Some(format!("ss://{}@{}:{}{}", b64, addr, port, fragment))
         }
         _ => None,
+    }
+}
+
+fn extract_xray_transport_host_path(stream: Option<&Value>, net: &str) -> (String, String) {
+    let Some(s) = stream else {
+        return (String::new(), String::new());
+    };
+    match net {
+        "ws" => {
+            let ws = s.get("wsSettings");
+            let path = ws.and_then(|w| w.get("path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let host = ws
+                .and_then(|w| w.get("host").and_then(|v| v.as_str()).or_else(|| w.get("headers").and_then(|h| h.get("Host")).and_then(|v| v.as_str())))
+                .unwrap_or("")
+                .to_string();
+            (host, path)
+        }
+        "httpupgrade" => {
+            let hu = s.get("httpupgradeSettings");
+            let path = hu.and_then(|w| w.get("path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let host = hu.and_then(|w| w.get("host")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            (host, path)
+        }
+        "xhttp" | "splithttp" => {
+            let xh = s.get("xhttpSettings").or_else(|| s.get("splithttpSettings"));
+            let path = xh.and_then(|w| w.get("path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let host = xh.and_then(|w| w.get("host")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            (host, path)
+        }
+        "grpc" => {
+            let grpc = s.get("grpcSettings");
+            let sn = grpc.and_then(|g| g.get("serviceName")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            (String::new(), sn)
+        }
+        "h2" | "http" => {
+            let h2 = s.get("httpSettings");
+            let path = h2.and_then(|w| w.get("path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let host = h2
+                .and_then(|w| w.get("host"))
+                .and_then(|h| h.as_array().and_then(|a| a.first()).and_then(|v| v.as_str()).or_else(|| h.as_str()))
+                .unwrap_or("")
+                .to_string();
+            (host, path)
+        }
+        _ => (String::new(), String::new()),
+    }
+}
+
+fn append_xray_stream_query(stream: Option<&Value>, query: &mut Vec<String>) {
+    let Some(stream) = stream else {
+        return;
+    };
+    let net = stream.get("network").and_then(|n| n.as_str()).unwrap_or("tcp");
+    query.push(format!("type={}", net));
+
+    if let Some(sec) = stream.get("security").and_then(|s| s.as_str()) {
+        if !sec.is_empty() {
+            query.push(format!("security={}", sec));
+        }
+    }
+    if let Some(tls) = stream.get("tlsSettings") {
+        if let Some(sni) = tls.get("serverName").and_then(|s| s.as_str()) {
+            if !sni.is_empty() {
+                query.push(format!("sni={}", urlencoding::encode(sni)));
+            }
+        }
+        if let Some(fp) = tls.get("fingerprint").and_then(|s| s.as_str()) {
+            if !fp.is_empty() {
+                query.push(format!("fp={}", urlencoding::encode(fp)));
+            }
+        }
+        if let Some(alpn) = tls.get("alpn").and_then(|a| a.as_array()) {
+            let joined: Vec<&str> = alpn.iter().filter_map(|v| v.as_str()).collect();
+            if !joined.is_empty() {
+                query.push(format!("alpn={}", urlencoding::encode(&joined.join(","))));
+            }
+        }
+        if tls.get("allowInsecure").and_then(|v| v.as_bool()).unwrap_or(false) {
+            query.push("allowInsecure=1".to_string());
+        }
+    }
+    if let Some(reality) = stream.get("realitySettings") {
+        if let Some(sni) = reality.get("serverName").and_then(|s| s.as_str()) {
+            if !sni.is_empty() {
+                query.push(format!("sni={}", urlencoding::encode(sni)));
+            }
+        }
+        if let Some(pbk) = reality.get("publicKey").and_then(|s| s.as_str()) {
+            if !pbk.is_empty() {
+                query.push(format!("pbk={}", urlencoding::encode(pbk)));
+            }
+        }
+        if let Some(sid) = reality.get("shortId").and_then(|s| s.as_str()) {
+            if !sid.is_empty() {
+                query.push(format!("sid={}", urlencoding::encode(sid)));
+            }
+        }
+        if let Some(fp) = reality.get("fingerprint").and_then(|s| s.as_str()) {
+            if !fp.is_empty() {
+                query.push(format!("fp={}", urlencoding::encode(fp)));
+            }
+        }
+    }
+    let (host, path) = extract_xray_transport_host_path(Some(stream), net);
+    if net == "grpc" {
+        if !path.is_empty() {
+            query.push(format!("serviceName={}", urlencoding::encode(&path)));
+        }
+    } else {
+        if !path.is_empty() {
+            query.push(format!("path={}", urlencoding::encode(&path)));
+        }
+        if !host.is_empty() {
+            query.push(format!("host={}", urlencoding::encode(&host)));
+        }
+    }
+    if net == "xhttp" || net == "splithttp" {
+        if let Some(mode) = stream
+            .get("xhttpSettings")
+            .or_else(|| stream.get("splithttpSettings"))
+            .and_then(|x| x.get("mode"))
+            .and_then(|v| v.as_str())
+        {
+            if !mode.is_empty() {
+                query.push(format!("mode={}", urlencoding::encode(mode)));
+            }
+        }
     }
 }
 
@@ -1752,18 +2189,29 @@ pub fn generate_config(
         .unwrap_or("")
         .to_string();
 
-    use std::net::ToSocketAddrs;
+    let server_port = proxy
+        .get("server_port")
+        .and_then(|p| p.as_u64())
+        .map(|p| p as u16)
+        .unwrap_or(443);
     let proxy_ip = proxy
         .get("server")
         .and_then(|s| s.as_str())
-        .map(|s| (s, port).to_socket_addrs().ok().and_then(|mut a| a.next()).map(|a| a.ip().to_string()).unwrap_or(s.to_string()));
+        .map(|s| resolve_server_host_ip(s, server_port, tun_mode));
 
     // Do NOT overwrite proxy["server"] with the resolved IP.
     // Sing-box must resolve the proxy domain itself using dns_local (direct detour)
     // so it picks the optimal CDN edge for the user's location.
 
     let sb_remote = settings.map(|s| s.remote_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://1.1.1.1/dns-query").to_string();
-    let sb_local = settings.map(|s| s.local_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("local").to_string();
+    let raw_sb_local = settings.map(|s| s.local_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("local");
+    // In TUN mode, `local` uses Windows svchost.exe DNS which gets captured by Wintun and loops
+    // back into dns-remote -> proxy when switching to a new domain server while TUN stays alive.
+    let sb_local = if tun_mode {
+        sanitize_local_dns(raw_sb_local)
+    } else {
+        raw_sb_local.to_string()
+    };
 
     let mut dns_rules = vec![];
     // All internal queries from outbounds (like 'proxy' or 'fragment' resolving their own domains) MUST use dns_local
@@ -1867,8 +2315,10 @@ pub fn generate_tun_config(
     server_ips.sort();
     server_ips.dedup();
 
+    // Place core process bypass FIRST (above `protocol: dns`) so both data and DNS queries
+    // from xray.exe / sing-box.exe always go direct out the physical NIC and can never loop
+    // back into dns-out -> proxy, including when switching servers while TUN stays alive.
     let mut route_rules = vec![
-        json!({"protocol": "dns", "outbound": "dns-out"}),
         json!({
             "process_name": [
                 "xray.exe",
@@ -1881,6 +2331,7 @@ pub fn generate_tun_config(
             ],
             "outbound": "direct"
         }),
+        json!({"protocol": "dns", "outbound": "dns-out"}),
         json!({
             "ip_cidr": [
                 "224.0.0.0/3"
@@ -2107,8 +2558,7 @@ pub fn generate_xray_config(
         .map(|p| p as u16)
         .unwrap_or(443);
 
-    use std::net::ToSocketAddrs;
-    let proxy_ip = (host, server_port).to_socket_addrs().ok().and_then(|mut a| a.next()).map(|a| a.ip().to_string()).unwrap_or(host.to_string());
+    let proxy_ip = resolve_server_host_ip(host, server_port, tun_mode);
 
     let mut stream_settings = json!({
         "network": "tcp",
@@ -2351,8 +2801,7 @@ pub fn generate_xray_config(
         rules.extend(build_xray_routing_rules(s));
     }
 
-    Some((
-        json!({
+    let mut cfg = json!({
             "__core__": "xray",
             "log": {
                 "loglevel": "warning"
@@ -2388,7 +2837,89 @@ pub fn generate_xray_config(
                 "domainStrategy": "AsIs",
                 "rules": rules
             }
-        }),
-        proxy_ip,
-    ))
+        });
+
+    if tun_mode {
+        let local_dns = sanitize_local_dns(
+            settings.map(|s| s.local_dns.as_str()).unwrap_or("local"),
+        );
+        let mut servers = vec![local_dns.clone()];
+        if local_dns != "8.8.8.8" {
+            servers.push("8.8.8.8".to_string());
+        }
+        if local_dns != "1.1.1.1" {
+            servers.push("1.1.1.1".to_string());
+        }
+        cfg["dns"] = json!({ "servers": servers });
+    }
+
+    Some((cfg, proxy_ip))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_base64_handles_newlines_bom_and_urlsafe() {
+        let raw = "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#Node1\n";
+        let b64 = general_purpose::STANDARD.encode(raw.as_bytes());
+        let wrapped = format!("\u{feff}  {}\r\n{}\n", &b64[..16], &b64[16..]);
+        assert_eq!(decode_base64_content(&wrapped), raw);
+    }
+
+    #[test]
+    fn extract_subscription_links_parses_base64_plain_and_xray_json() {
+        let raw = "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#A\nnot-a-link\ntrojan://pass@5.6.7.8:443#B\n";
+        let b64 = format!("{}\n", general_purpose::STANDARD.encode(raw.as_bytes()));
+        let links = extract_subscription_links(&b64);
+        assert_eq!(links.len(), 2);
+        assert!(links[0].starts_with("vless://"));
+        assert!(links[1].starts_with("trojan://"));
+
+        let xray_json = r#"[{"remarks":"MyXray","outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"9.9.9.9","port":443,"users":[{"id":"22222222-2222-2222-2222-222222222222","encryption":"none"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"example.com"},"wsSettings":{"path":"/ws","host":"example.com"}}}]}]"#;
+        let from_json = extract_subscription_links(xray_json);
+        assert_eq!(from_json.len(), 1);
+        assert!(from_json[0].starts_with("vless://22222222-2222-2222-2222-222222222222@9.9.9.9:443?"));
+        assert!(from_json[0].ends_with("#MyXray"));
+    }
+
+    #[test]
+    fn tun_config_puts_core_process_bypass_before_dns_rule() {
+        let cfg = generate_tun_config(
+            2080,
+            "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#Node1",
+            Some("1.2.3.4".to_string()),
+            true,
+            false,
+            "https://8.8.8.8/dns-query".to_string(),
+            "local".to_string(),
+            None,
+        );
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules[0]["outbound"], "direct");
+        assert!(rules[0]["process_name"].as_array().unwrap().iter().any(|v| v == "xray.exe"));
+        assert!(rules[0]["process_name"].as_array().unwrap().iter().any(|v| v == "sing-box.exe"));
+        assert_eq!(rules[1]["protocol"], "dns");
+        assert_eq!(cfg["inbounds"][0]["mtu"], 9000);
+    }
+
+    #[test]
+    fn parse_dns_a_response_handles_compression_pointer() {
+        let query = build_dns_a_query("example.com", 0x1234).unwrap();
+        // Build response copying the question and appending a compressed A record for 93.184.216.34
+        let mut resp = query.clone();
+        resp[2] = 0x81; // QR=1, RD=1
+        resp[3] = 0x80; // RA=1, RCODE=0
+        resp[7] = 0x01; // ANCOUNT=1
+        resp.extend_from_slice(&[
+            0xC0, 0x0C, // pointer to QNAME at offset 12
+            0x00, 0x01, // TYPE A
+            0x00, 0x01, // CLASS IN
+            0x00, 0x00, 0x00, 0x3C, // TTL 60
+            0x00, 0x04, // RDLENGTH 4
+            93, 184, 216, 34,
+        ]);
+        assert_eq!(parse_dns_a_response(&resp, 0x1234), Some("93.184.216.34".to_string()));
+    }
 }

@@ -25,6 +25,30 @@ fn get_device_hwid() -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Returns OS version metadata for standard `x-ver-os` subscription headers.
+fn get_device_os_version() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(hklm) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        {
+            let build = hklm.get_value::<String, _>("CurrentBuild").unwrap_or_default();
+            let display = hklm.get_value::<String, _>("DisplayVersion").unwrap_or_default();
+            if let Ok(num) = build.trim().parse::<u32>() {
+                let win_ver = if num >= 22000 { "11" } else { "10" };
+                if !display.trim().is_empty() {
+                    return format!("{} ({})", win_ver, display.trim());
+                }
+                return format!("{} ({})", win_ver, num);
+            }
+            if !build.trim().is_empty() {
+                return build.trim().to_string();
+            }
+        }
+    }
+    "1.0".to_string()
+}
+
 fn decode_base64_forgiving(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
     use base64::Engine;
     let mut padded = s.trim().to_string();
@@ -161,31 +185,30 @@ pub fn get_routing_settings(
 pub fn add_routing_rule(
     rule: crate::core::settings::RoutingRule,
     settings: tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
-    core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
+    _core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
 ) -> Result<bool, String> {
-    let is_process_rule = rule.kind == "process";
     {
         let mut s = settings.lock().unwrap();
         s.settings.routing_rules.push(rule);
         let _ = s.save();
     }
-    smart_routing_restart(is_process_rule, &settings, &core)
+    // Always let the frontend trigger a full reconnect when active so both Proxy mode
+    // and the TUN virtual adapter apply every updated routing rule cleanly.
+    Ok(false)
 }
 
 #[tauri::command]
 pub fn delete_routing_rule(
     id: String,
     settings: tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
-    core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
+    _core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
 ) -> Result<bool, String> {
-    let is_process_rule;
     {
         let mut s = settings.lock().unwrap();
-        is_process_rule = s.settings.routing_rules.iter().any(|r| r.id == id && r.kind == "process");
         s.settings.routing_rules.retain(|r| r.id != id);
         let _ = s.save();
     }
-    smart_routing_restart(is_process_rule, &settings, &core)
+    Ok(false)
 }
 
 #[tauri::command]
@@ -193,107 +216,16 @@ pub fn toggle_routing_rule(
     id: String,
     enabled: bool,
     settings: tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
-    core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
+    _core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
 ) -> Result<bool, String> {
-    let is_process_rule;
     {
         let mut s = settings.lock().unwrap();
-        is_process_rule = s.settings.routing_rules.iter().any(|r| r.id == id && r.kind == "process");
         if let Some(rule) = s.settings.routing_rules.iter_mut().find(|r| r.id == id) {
             rule.enabled = enabled;
             let _ = s.save();
         }
     }
-    smart_routing_restart(is_process_rule, &settings, &core)
-}
-
-/// Restarts only the main core (fast) for domain rule changes, or signals the
-/// frontend to do a full reconnect (including TUN adapter) for process rule changes.
-/// Returns Ok(true) when the backend handled the restart itself, Ok(false) when
-/// the frontend should trigger its own restartConnectionIfActive().
-fn smart_routing_restart(
-    is_process_rule: bool,
-    settings: &tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
-    core: &tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
-) -> Result<bool, String> {
-    let (link, tun_mode) = {
-        let s = settings.lock().unwrap();
-        let link = s.settings.ui.last_connection_link.clone().unwrap_or_default();
-        let tun_mode = s.settings.ui.tun_enabled;
-        (link, tun_mode)
-    };
-    let (alive, _tun_running) = {
-        let mut c = core.lock().unwrap();
-        (c.is_alive(), c.is_tun_alive())
-    };
-
-    if !alive || link.is_empty() {
-        return Ok(false); // nothing running, frontend can skip restart too
-    }
-
-    // Process rule changes require a TUN adapter restart (the sidecar needs new
-    // process_name rules). Tell the frontend to do a full reconnect.
-    if is_process_rule {
-        return Ok(false); // frontend will call restartConnectionIfActive()
-    }
-
-    // Domain-only change: regenerate and restart ONLY the main core.
-    // The TUN sidecar stays up -- it connects to the main core via SOCKS on port
-    // 2080, so new connections will use the updated routing as soon as the core
-    // is back.  This avoids the multi-second Wintun adapter teardown/setup.
-    let port: u16 = 2080;
-    let (config, _exact_ip, is_xray) = {
-        let s = settings.lock().unwrap();
-        crate::core::config::generate_config(&link, port, Some(&s.settings), tun_mode)?
-    };
-
-    // Kill old core, wait for port release
-    {
-        let mut c = core.lock().unwrap();
-        if let Some(mut p) = c.take_core_process() {
-            let _ = p.kill();
-            let _ = p.wait();
-        }
-    }
-    std::thread::sleep(std::time::Duration::from_millis(20));
-
-    // Start new core with updated config
-    {
-        let mut c = core.lock().unwrap();
-        c.start_core(config)?;
-
-        // If xray, make sure tracker is still running
-        if is_xray && !c.is_tracker_running() {
-            let tracker_config = serde_json::json!({
-                "log": { "level": "fatal" },
-                "experimental": {
-                    "clash_api": {
-                        "external_controller": "127.0.0.1:9090"
-                    }
-                },
-                "inbounds": [{
-                    "type": "mixed",
-                    "tag": "mixed-in",
-                    "listen": "127.0.0.1",
-                    "listen_port": port,
-                    "sniff": true,
-                    "sniff_override_destination": true
-                }],
-                "outbounds": [{
-                    "type": "socks",
-                    "tag": "proxy",
-                    "server": "127.0.0.1",
-                    "server_port": port + 1,
-                    "version": "5"
-                }],
-                "route": {
-                    "final": "proxy"
-                }
-            });
-            let _ = c.start_tracker_core(tracker_config);
-        }
-    }
-    Ok(true) // backend handled it, frontend should NOT do full reconnect
+    Ok(false)
 }
 
 #[tauri::command]
@@ -301,7 +233,7 @@ pub fn update_routing_preset(
     preset: String,
     enabled: bool,
     settings: tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
-    core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
+    _core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
 ) -> Result<bool, String> {
     {
         let mut s = settings.lock().unwrap();
@@ -314,16 +246,9 @@ pub fn update_routing_preset(
         }
         let _ = s.save();
     }
-
-    if preset == "proxy_only_mode" {
-        // Toggling proxy_only_mode flips TUN default between direct and proxy;
-        // requires full adapter restart. Return false so frontend handles it.
-        Ok(false)
-    } else {
-        // bypass_iran, bypass_lan, block_ads are domain/IP presets:
-        // fast restart the core only, no virtual adapter kill!
-        smart_routing_restart(false, &settings, &core)
-    }
+    // Always trigger full reconnect (including virtual adapter restart in TUN mode)
+    // because routing presets are baked into both the main core and TUN sidecar configs.
+    Ok(false)
 }
 
 #[tauri::command]
@@ -331,7 +256,7 @@ pub fn update_dns_settings(
     remote: String,
     local: String,
     settings: tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
-    core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
+    _core: tauri::State<std::sync::Mutex<crate::core::manager::CoreManager>>,
 ) -> Result<bool, String> {
     {
         let mut s = settings.lock().unwrap();
@@ -339,7 +264,8 @@ pub fn update_dns_settings(
         s.settings.local_dns = local;
         let _ = s.save();
     }
-    smart_routing_restart(false, &settings, &core)
+    // DNS settings are embedded in both main core and TUN configs; trigger full reconnect.
+    Ok(false)
 }
 
 #[tauri::command]
@@ -655,9 +581,10 @@ pub fn edit_subscription(
 pub async fn update_subscription(
     url: String,
     settings: State<'_, Mutex<SettingsManager>>,
+    core: State<'_, Mutex<CoreManager>>,
 ) -> Result<(), String> {
     // Generate a stable HWID from the Windows MachineGuid (or hostname fallback).
-    // Remnawave / Marzban / 3x-ui panels require the `x-hwid` header for device-based subscriptions.
+    // Remnawave / PasarGuard / Marzban panels require the standard `x-hwid` headers.
     let hwid = get_device_hwid();
     let device_os = if cfg!(target_os = "windows") {
         "Windows"
@@ -666,34 +593,105 @@ pub async fn update_subscription(
     } else {
         "Linux"
     };
+    let os_ver = get_device_os_version();
+    let proxy_available = core
+        .lock()
+        .map(|mut c| c.is_alive())
+        .unwrap_or(false);
 
-    let client = Client::builder()
+    let send_sub_request = |client: &Client, user_agent: &str| {
+        client
+            .get(&url)
+            .header("User-Agent", user_agent)
+            .header("Accept", "*/*")
+            .header("x-hwid", &hwid)
+            .header("x-device-os", device_os)
+            .header("x-ver-os", &os_ver)
+            .header("x-device-model", "Desktop")
+            .send()
+    };
+
+    let direct_client = Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let response = client
-        .get(&url)
-        .header("User-Agent", "Vxray/2.1")
-        .header("x-hwid", &hwid)
-        .header("x-device-os", device_os)
-        .header("x-device-model", "Desktop")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut active_client = direct_client.clone();
+    let response = match send_sub_request(&direct_client, "Vxray/2.1").await {
+        Ok(resp) => resp,
+        Err(direct_err) => {
+            if proxy_available {
+                let proxy = reqwest::Proxy::all("http://127.0.0.1:2080")
+                    .map_err(|e| e.to_string())?;
+                let proxied_client = Client::builder()
+                    .proxy(proxy)
+                    .timeout(Duration::from_secs(12))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                active_client = proxied_client.clone();
+                send_sub_request(&proxied_client, "Vxray/2.1")
+                    .await
+                    .map_err(|_| direct_err.to_string())?
+            } else {
+                return Err(direct_err.to_string());
+            }
+        }
+    };
 
     // Check HTTP status before processing – a 403/4xx means the panel rejected us
     let status = response.status();
     if !status.is_success() {
-        // Read the body to try to extract a meaningful error message
         let body = response.text().await.unwrap_or_default();
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-            if let Some(detail) = v.get("detail").and_then(|d| d.as_str()) {
+            let detail = v
+                .get("detail")
+                .or_else(|| v.get("message"))
+                .or_else(|| v.get("error"))
+                .and_then(|d| d.as_str());
+            if let Some(detail) = detail {
+                if detail.to_ascii_lowercase().contains("device limit") {
+                    return Err(format!(
+                        "Server rejected request ({}): {} — reset/remove an old device on your provider panel and try again",
+                        status.as_u16(),
+                        detail
+                    ));
+                }
                 return Err(format!("Server rejected request ({}): {}", status.as_u16(), detail));
             }
         }
         return Err(format!("Server returned HTTP {} for subscription", status.as_u16()));
+    }
+
+    let is_html_content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("text/html"))
+        .unwrap_or(false);
+    let mut headers = response.headers().clone();
+    let mut content = response.text().await.map_err(|e| e.to_string())?;
+
+    // Some panels serve an HTML info page unless User-Agent matches a recognized V2Ray client.
+    let trimmed_lower = content.trim_start().to_ascii_lowercase();
+    let looks_like_html = is_html_content_type
+        || trimmed_lower.starts_with("<!doctype html")
+        || trimmed_lower.starts_with("<html");
+    let mut parsed_links = crate::core::config::extract_subscription_links(&content);
+    if looks_like_html && parsed_links.is_empty() {
+        if let Ok(retry_resp) = send_sub_request(&active_client, "v2rayN/7.0").await {
+            if retry_resp.status().is_success() {
+                let retry_headers = retry_resp.headers().clone();
+                if let Ok(retry_body) = retry_resp.text().await {
+                    let retry_links = crate::core::config::extract_subscription_links(&retry_body);
+                    if !retry_links.is_empty() {
+                        headers = retry_headers;
+                        content = retry_body;
+                        parsed_links = retry_links;
+                    }
+                }
+            }
+        }
     }
 
     let mut upload = None;
@@ -701,7 +699,7 @@ pub async fn update_subscription(
     let mut total = None;
     let mut expire = None;
 
-    if let Some(userinfo) = response.headers().get("subscription-userinfo") {
+    if let Some(userinfo) = headers.get("subscription-userinfo") {
         if let Ok(info_str) = userinfo.to_str() {
             for part in info_str.split(';') {
                 let parts: Vec<&str> = part.trim().split('=').collect();
@@ -722,11 +720,10 @@ pub async fn update_subscription(
 
     // 1. Detect backend title from HTTP headers or URL fragment
     let mut backend_title: Option<String> = None;
-    if let Some(title_header) = response.headers().get("profile-title") {
+    if let Some(title_header) = headers.get("profile-title") {
         if let Ok(title_str) = title_header.to_str() {
             let t = title_str.trim();
             if let Some(b64_content) = t.strip_prefix("base64:") {
-                use base64::Engine;
                 if let Ok(bytes) = decode_base64_forgiving(b64_content) {
                     if let Ok(s) = String::from_utf8(bytes) {
                         let clean = s.trim();
@@ -747,7 +744,7 @@ pub async fn update_subscription(
 
     // 2. Fallback to Content-Disposition filename
     if backend_title.is_none() {
-        if let Some(cd_header) = response.headers().get("content-disposition") {
+        if let Some(cd_header) = headers.get("content-disposition") {
             if let Ok(cd_str) = cd_header.to_str() {
                 if let Some(idx) = cd_str.find("filename*=") {
                     let rest = &cd_str[idx + 10..];
@@ -783,7 +780,7 @@ pub async fn update_subscription(
 
     // 4. Detect recommended update interval from header (in hours or seconds)
     let mut header_interval: Option<u32> = None;
-    if let Some(interval_header) = response.headers().get("profile-update-interval") {
+    if let Some(interval_header) = headers.get("profile-update-interval") {
         if let Ok(s) = interval_header.to_str() {
             if let Ok(n) = s.trim().parse::<u32>() {
                 let hours = if n > 72 { (n / 3600).max(1) } else { n.max(1) };
@@ -804,14 +801,13 @@ pub async fn update_subscription(
         "x-announcement",
     ];
     for h in announcement_headers {
-        if let Some(val) = response.headers().get(h) {
+        if let Some(val) = headers.get(h) {
             if let Ok(raw_str) = val.to_str() {
                 let t = raw_str.trim();
                 if t.is_empty() {
                     continue;
                 }
                 if let Some(b64_content) = t.strip_prefix("base64:") {
-                    use base64::Engine;
                     if let Ok(bytes) = decode_base64_forgiving(b64_content) {
                         if let Ok(s) = String::from_utf8(bytes) {
                             let clean = s.trim();
@@ -829,7 +825,6 @@ pub async fn update_subscription(
                         break;
                     }
                 } else {
-                    use base64::Engine;
                     let mut handled = false;
                     if t.len() % 4 == 0 && t.len() >= 4 && !t.contains(' ') {
                         if let Ok(bytes) = decode_base64_forgiving(t) {
@@ -851,8 +846,6 @@ pub async fn update_subscription(
         }
     }
 
-    let content = response.text().await.map_err(|e| e.to_string())?;
-
     // Check JSON content for announcement if not found in headers
     if backend_announcement.is_none() {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
@@ -867,14 +860,10 @@ pub async fn update_subscription(
         }
     }
 
-    let mut decoded = decode_base64_content(&content);
-    if decoded.is_empty() && content.contains("://") {
-        decoded = content.clone();
-    }
     let mut servers = vec![];
 
-    for line in decoded.lines() {
-        let link = line.trim();
+    for link_owned in parsed_links {
+        let link = link_owned.trim();
         if link.is_empty() {
             continue;
         }
@@ -903,7 +892,7 @@ pub async fn update_subscription(
 
         // Check for dummy announcement server node (common in V2Ray subscriptions)
         let is_dummy_announcement = (link.contains("127.0.0.1") || link.contains("0.0.0.0") || link.contains("localhost") || link.contains("1.0.0.1")) && (remark.to_lowercase().contains("announcement") || remark.to_lowercase().contains("notice"));
-        
+
         let is_explicit_announcement = remark.starts_with("Announcement:");
 
         if (is_dummy_announcement || is_explicit_announcement) && backend_announcement.is_none() {
@@ -918,6 +907,10 @@ pub async fn update_subscription(
             "remark": remark,
             "latency": serde_json::Value::Null
         }));
+    }
+
+    if servers.is_empty() {
+        return Err("Subscription returned no valid servers (check link or panel response)".to_string());
     }
 
     let default_domain = url.split('/').nth(2).unwrap_or("Subscription").to_string();
@@ -1001,6 +994,7 @@ fn get_default_gateway() -> Option<String> {
 pub async fn connect(
     link: String,
     tun_mode: bool,
+    reuse_tun: Option<bool>,
     core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
     settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
 ) -> Result<(), String> {
@@ -1015,7 +1009,10 @@ pub async fn connect(
         return Err("Administrator privileges required for TUN mode".into());
     }
 
-    let (mut old_core, mut old_tracker, mut old_tun) = (None, None, None);
+    let want_reuse_tun = tun_mode && reuse_tun.unwrap_or(false);
+    let mut old_tracker = None;
+    let old_tun;
+    let old_core;
     let mut start_new_tun = false;
     {
         let mut c = core.lock().unwrap();
@@ -1025,19 +1022,42 @@ pub async fn connect(
         if !is_xray {
             old_tracker = c.take_tracker_process();
         }
-        
+
         if tun_mode {
             c.clear_system_proxy();
-            old_tun = c.take_tun_process();
-            start_new_tun = true;
+            // Keep the Wintun virtual adapter alive when ONLY switching servers (`reuse_tun = true`)
+            // and the TUN sidecar is already healthy. Any routing/DNS/core setting change passes
+            // `reuse_tun = false` so the virtual adapter is torn down and recreated with fresh rules.
+            if want_reuse_tun && c.is_tun_alive() {
+                old_tun = None;
+                start_new_tun = false;
+            } else {
+                old_tun = c.take_tun_process();
+                start_new_tun = true;
+            }
+
             #[cfg(target_os = "windows")]
-            if let (Some(gw), Some(new_ip)) = (get_default_gateway(), &exact_ip) {
+            if let Some(gw) = get_default_gateway() {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
-                if let Some(old) = old_ip {
-                    let _ = std::process::Command::new("route").creation_flags(CREATE_NO_WINDOW).args(&["delete", &old]).output();
+                if let Some(new_ip) = &exact_ip {
+                    if new_ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                        let _ = std::process::Command::new("route")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .args(["add", new_ip, "mask", "255.255.255.255", &gw])
+                            .output();
+                    }
                 }
-                let _ = std::process::Command::new("route").creation_flags(CREATE_NO_WINDOW).args(&["add", new_ip, "mask", "255.255.255.255", &gw]).output();
+                if let Some(old) = old_ip {
+                    if old.parse::<std::net::Ipv4Addr>().is_ok()
+                        && exact_ip.as_deref() != Some(old.as_str())
+                    {
+                        let _ = std::process::Command::new("route")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .args(["delete", &old])
+                            .output();
+                    }
+                }
             }
         } else {
             old_tun = c.take_tun_process();
@@ -1047,7 +1067,12 @@ pub async fn connect(
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
                 if let Some(old) = old_ip {
-                    let _ = std::process::Command::new("route").creation_flags(CREATE_NO_WINDOW).args(&["delete", &old]).output();
+                    if old.parse::<std::net::Ipv4Addr>().is_ok() {
+                        let _ = std::process::Command::new("route")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .args(["delete", &old])
+                            .output();
+                    }
                 }
             }
         }
@@ -1088,9 +1113,9 @@ pub async fn connect(
     {
         let mut c = core.lock().unwrap();
         c.start_core(config)?;
-        
+
         let current_tun_mode = settings.lock().unwrap().settings.ui.tun_enabled;
-        
+
         if is_xray {
             if !c.is_tracker_running() {
                 let tracker_config = serde_json::json!({
@@ -1124,7 +1149,7 @@ pub async fn connect(
         }
 
         if current_tun_mode {
-            if start_new_tun {
+            if start_new_tun || !c.is_tun_alive() {
                 let tun_config = generate_tun_config(port, &link, exact_ip.clone(), is_xray, strict_route, remote_dns, local_dns, Some(&settings_clone));
                 c.start_tun_core(tun_config, is_xray)?;
             }
@@ -1133,15 +1158,23 @@ pub async fn connect(
         }
     }
 
-    // Step 2: Wait for the main core to bind to its port (prevents UI from showing "Connected" too early)
-    let socks_port = if is_xray { port + 1 } else { port };
+    // Step 2: Wait for the main core (and tracker on port 2080 for Xray) to bind
     for _ in 0..30 {
-        if std::net::TcpStream::connect(("127.0.0.1", socks_port)).is_ok() {
+        let ready = if is_xray {
+            std::net::TcpStream::connect(("127.0.0.1", port + 1)).is_ok()
+                && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        } else {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        };
+        if ready {
             break;
         }
         tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
     }
-    
+
+    // Flush pooled keep-alive sockets so live ping / IP probes immediately hit the new server
+    reset_live_client();
+
     // Check if user clicked Disconnect during wait
     {
         let mut c = core.lock().unwrap();
@@ -1180,6 +1213,7 @@ pub async fn disconnect(
     core: State<'_, Mutex<CoreManager>>,
     settings: State<'_, Mutex<SettingsManager>>,
 ) -> Result<(), String> {
+    reset_live_client();
     if let Ok(s) = settings.lock() {
         s.flush_stats_if_dirty();
     }
@@ -1744,70 +1778,198 @@ pub fn set_auto_reconnect(
     Ok(())
 }
 
-/// Strips `RUNASADMIN` from an `AppCompatFlags\Layers` flag string while preserving
-/// any unrelated compatibility flags. Returns `None` if no real flags remain.
-fn strip_runasadmin_flag(flags: &str) -> Option<String> {
-    let tokens: Vec<&str> = flags
-        .split_whitespace()
-        .filter(|t| !t.eq_ignore_ascii_case("RUNASADMIN"))
-        .collect();
-    if tokens.iter().any(|t| *t != "~") {
-        Some(tokens.join(" "))
-    } else {
-        None
-    }
-}
-
-/// Removes `RUNASADMIN` compatibility layer flags for our executable if present,
-/// because forcing `RUNASADMIN` causes Windows `HKCU\...\Run` and non-elevated
-/// `CreateProcess` (like installer Finish launch) to fail with `ERROR_ELEVATION_REQUIRED`.
-#[cfg(windows)]
-fn clear_runasadmin_compat_flag(exe_path: &std::path::Path) {
-    use winreg::enums::*;
-    use winreg::RegKey;
-
-    let exe_str = exe_path.to_string_lossy();
-    let subkey = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
-
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        let hive = RegKey::predef(root);
-        let Ok(layers) = hive.open_subkey_with_flags(subkey, KEY_READ | KEY_SET_VALUE) else {
-            continue;
-        };
-        let matching_names: Vec<(String, String)> = layers
-            .enum_values()
-            .filter_map(|item| item.ok())
-            .filter_map(|(name, _)| {
-                if !name.eq_ignore_ascii_case(&exe_str) {
-                    return None;
-                }
-                let flags: String = layers.get_value(&name).ok()?;
-                Some((name, flags))
-            })
-            .collect();
-
-        for (name, flags) in matching_names {
-            if !flags
-                .split_whitespace()
-                .any(|t| t.eq_ignore_ascii_case("RUNASADMIN"))
-            {
-                continue;
-            }
-            match strip_runasadmin_flag(&flags) {
-                Some(updated) => {
-                    let _ = layers.set_value(&name, &updated);
-                }
-                None => {
-                    let _ = layers.delete_value(&name);
-                }
-            }
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
         }
     }
+    out
 }
 
-/// Synchronizes Windows startup registration using the standard user `Run` key only.
-/// Cleans up any legacy `VxrayAutoStart` scheduled task if present so we avoid
-/// TaskCache registry bloat, battery-mode blocks, and dual-launch races.
+/// Builds a clean Windows Task Scheduler 1.2 XML definition for immediate logon launch.
+/// Uses `HighestAvailable`, `Priority=4` (Normal CPU/I/O/Memory instead of default 7 Below Normal),
+/// battery-safe settings, and zero execution timeout so elevated/RUNASADMIN/TUN startup works
+/// reliably at logon with zero custom registry hacks.
+fn build_autostart_task_xml(user_id: &str, exe_path: &str, working_dir: &str) -> String {
+    let user_xml = xml_escape(user_id);
+    let exe_xml = xml_escape(exe_path);
+    let dir_xml = xml_escape(working_dir);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+  <RegistrationInfo>\r\n\
+    <Description>Vxray VPN Autostart</Description>\r\n\
+  </RegistrationInfo>\r\n\
+  <Triggers>\r\n\
+    <LogonTrigger>\r\n\
+      <Enabled>true</Enabled>\r\n\
+      <UserId>{user}</UserId>\r\n\
+    </LogonTrigger>\r\n\
+  </Triggers>\r\n\
+  <Principals>\r\n\
+    <Principal id=\"Author\">\r\n\
+      <UserId>{user}</UserId>\r\n\
+      <LogonType>InteractiveToken</LogonType>\r\n\
+      <RunLevel>HighestAvailable</RunLevel>\r\n\
+    </Principal>\r\n\
+  </Principals>\r\n\
+  <Settings>\r\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+    <AllowHardTerminate>false</AllowHardTerminate>\r\n\
+    <StartWhenAvailable>true</StartWhenAvailable>\r\n\
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n\
+    <IdleSettings>\r\n\
+      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n\
+      <RestartOnIdle>false</RestartOnIdle>\r\n\
+    </IdleSettings>\r\n\
+    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n\
+    <Enabled>true</Enabled>\r\n\
+    <Hidden>false</Hidden>\r\n\
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n\
+    <WakeToRun>false</WakeToRun>\r\n\
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n\
+    <Priority>4</Priority>\r\n\
+  </Settings>\r\n\
+  <Actions Context=\"Author\">\r\n\
+    <Exec>\r\n\
+      <Command>{exe}</Command>\r\n\
+      <Arguments>--autostart</Arguments>\r\n\
+      <WorkingDirectory>{dir}</WorkingDirectory>\r\n\
+    </Exec>\r\n\
+  </Actions>\r\n\
+</Task>\r\n",
+        user = user_xml,
+        exe = exe_xml,
+        dir = dir_xml
+    )
+}
+
+/// Checks whether an existing `VxrayAutoStart` task XML already matches the expected
+/// executable path and healthy high-priority elevated settings, avoiding needless rewrites.
+fn task_matches_expected(existing_xml: &str, exe_path: &str) -> bool {
+    let lower = existing_xml.to_ascii_lowercase();
+    let expected_cmd = format!("<command>{}</command>", xml_escape(exe_path).to_ascii_lowercase());
+    let expected_cmd_quoted = format!(
+        "<command>&quot;{}&quot;</command>",
+        xml_escape(exe_path).to_ascii_lowercase()
+    );
+    let cmd_ok = lower.contains(&expected_cmd) || lower.contains(&expected_cmd_quoted);
+    cmd_ok
+        && lower.contains("<arguments>--autostart</arguments>")
+        && lower.contains("<runlevel>highestavailable</runlevel>")
+        && lower.contains("<disallowstartifonbatteries>false</disallowstartifonbatteries>")
+        && lower.contains("<stopifgoingonbatteries>false</stopifgoingonbatteries>")
+        && lower.contains("<executiontimelimit>pt0s</executiontimelimit>")
+        && lower.contains("<priority>4</priority>")
+        && lower.contains("<logontrigger>")
+}
+
+#[cfg(windows)]
+fn current_windows_user_id() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    if let (Ok(domain), Ok(user)) = (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        if !domain.trim().is_empty() && !user.trim().is_empty() {
+            return Some(format!("{}\\{}", domain.trim(), user.trim()));
+        }
+    }
+    let out = std::process::Command::new("whoami")
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    if out.status.success() {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn query_autostart_task_xml() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "VxrayAutoStart", "/XML"])
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[cfg(windows)]
+fn register_elevated_autostart_task(exe_path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    let exe_str = exe_path.to_string_lossy().to_string();
+    if let Some(existing) = query_autostart_task_xml() {
+        if task_matches_expected(&existing, &exe_str) {
+            return Ok(());
+        }
+    }
+
+    let user_id = current_windows_user_id()
+        .ok_or_else(|| "Failed to determine Windows user identity for startup task".to_string())?;
+    let working_dir = exe_path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let xml = build_autostart_task_xml(&user_id, &exe_str, &working_dir);
+    let mut utf16_bytes = Vec::with_capacity(2 + xml.len() * 2);
+    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16LE BOM
+    for unit in xml.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!("vxray_autostart_{}.xml", std::process::id()));
+    std::fs::write(&tmp_path, &utf16_bytes)
+        .map_err(|e| format!("Failed to write startup task XML: {}", e))?;
+
+    let output = std::process::Command::new("schtasks")
+        .args([
+            "/Create",
+            "/TN",
+            "VxrayAutoStart",
+            "/XML",
+            &tmp_path.to_string_lossy(),
+            "/F",
+        ])
+        .creation_flags(0x08000000)
+        .output();
+
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let out = output.map_err(|e| format!("Failed to invoke schtasks: {}", e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(format!(
+            "Failed to register Windows startup task: {} {}",
+            stderr, stdout
+        ));
+    }
+    Ok(())
+}
+
+/// Synchronizes Windows startup cleanly and mutually exclusively:
+/// - Elevated (TUN mode or "Run this program as an administrator"): registers a clean
+///   high-priority Task Scheduler LogonTrigger (`HighestAvailable`, `Priority=4`, battery-safe,
+///   no timeout) and removes the `HKCU\...\Run` entry so there is never a duplicate launch or
+///   `ERROR_ELEVATION_REQUIRED` failure.
+/// - Non-elevated: uses the standard `HKCU\...\Run\Vxray` entry unless a valid elevated
+///   `VxrayAutoStart` task is already registered for this binary.
 #[cfg(windows)]
 pub fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -1822,8 +1984,22 @@ pub fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
     if enabled {
         let exe_path = std::env::current_exe()
             .map_err(|e| format!("Failed to resolve executable path: {}", e))?;
-        clear_runasadmin_compat_flag(&exe_path);
-        let exe_str = format!("\"{}\" --autostart", exe_path.to_string_lossy());
+        let exe_plain = exe_path.to_string_lossy().to_string();
+
+        if CoreManager::is_admin() {
+            if register_elevated_autostart_task(&exe_path).is_ok() {
+                // Keep autostart mutually exclusive so Vxray never launches twice on logon.
+                let _ = run_key.delete_value("Vxray");
+                return Ok(());
+            }
+        } else if let Some(existing_xml) = query_autostart_task_xml() {
+            if task_matches_expected(&existing_xml, &exe_plain) {
+                let _ = run_key.delete_value("Vxray");
+                return Ok(());
+            }
+        }
+
+        let exe_str = format!("\"{}\" --autostart", exe_plain);
         run_key
             .set_value("Vxray", &exe_str)
             .map_err(|e| format!("Failed to write Windows Run entry: {}", e))?;
@@ -1851,17 +2027,25 @@ pub fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("Failed to remove Windows Run entry: {}", e)),
         }
-    }
 
-    // One-time cleanup of the legacy scheduled task only if TaskCache still records it.
-    let legacy_task_exists = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\VxrayAutoStart")
-        .is_ok();
-    if legacy_task_exists {
-        let _ = std::process::Command::new("schtasks")
-            .args(&["/Delete", "/F", "/TN", "VxrayAutoStart"])
-            .creation_flags(0x08000000)
-            .output();
+        let task_exists = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\VxrayAutoStart")
+            .is_ok()
+            || query_autostart_task_xml().is_some();
+        if task_exists {
+            let out = std::process::Command::new("schtasks")
+                .args(["/Delete", "/F", "/TN", "VxrayAutoStart"])
+                .creation_flags(0x08000000)
+                .output();
+            if let Ok(res) = out {
+                if !res.status.success() && !CoreManager::is_admin() {
+                    return Err(
+                        "Administrator privileges required to disable elevated Windows startup task. Please run Vxray as administrator to disable it."
+                            .to_string(),
+                    );
+                }
+            }
+        }
     }
 
     Ok(())
@@ -1969,31 +2153,51 @@ pub async fn switch_tun_mode(
 
     let needs_core_restart = settings_clone.proxy_only_mode;
 
-    let (mut old_tracker, mut old_tun, old_core, current_server_ip) = {
+    let (old_tracker, old_tun, old_core) = {
         let mut c = core.lock().unwrap();
         if !c.is_alive() {
             return Ok(());
         }
 
-        let ip = c.current_server_ip.clone();
+        let old_ip = c.current_server_ip.clone();
+        c.current_server_ip = exact_ip.clone();
         if tunMode {
             c.clear_system_proxy();
             #[cfg(target_os = "windows")]
-            if let (Some(gw), Some(new_ip)) = (get_default_gateway(), &exact_ip) {
+            if let Some(gw) = get_default_gateway() {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
-                if let Some(old) = &ip {
-                    let _ = std::process::Command::new("route").creation_flags(CREATE_NO_WINDOW).args(&["delete", old]).output();
+                if let Some(new_ip) = &exact_ip {
+                    if new_ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                        let _ = std::process::Command::new("route")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .args(["add", new_ip, "mask", "255.255.255.255", &gw])
+                            .output();
+                    }
                 }
-                let _ = std::process::Command::new("route").creation_flags(CREATE_NO_WINDOW).args(&["add", new_ip, "mask", "255.255.255.255", &gw]).output();
+                if let Some(old) = &old_ip {
+                    if old.parse::<std::net::Ipv4Addr>().is_ok()
+                        && exact_ip.as_deref() != Some(old.as_str())
+                    {
+                        let _ = std::process::Command::new("route")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .args(["delete", old])
+                            .output();
+                    }
+                }
             }
         } else {
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
-                if let Some(old) = &ip {
-                    let _ = std::process::Command::new("route").creation_flags(CREATE_NO_WINDOW).args(&["delete", old]).output();
+                if let Some(old) = &old_ip {
+                    if old.parse::<std::net::Ipv4Addr>().is_ok() {
+                        let _ = std::process::Command::new("route")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .args(["delete", old])
+                            .output();
+                    }
                 }
             }
         }
@@ -2004,7 +2208,7 @@ pub async fn switch_tun_mode(
             None
         };
 
-        (None::<std::process::Child>, c.take_tun_process(), old_core, ip)
+        (None::<std::process::Child>, c.take_tun_process(), old_core)
     };
 
     // Await core/tracker and TUN termination on a blocking thread so the Wintun
@@ -2068,7 +2272,7 @@ pub async fn switch_tun_mode(
         let tun_config = crate::core::config::generate_tun_config(
             2080,
             &link,
-            current_server_ip,
+            exact_ip,
             is_xray,
             strict_route,
             remote_dns,
@@ -2080,6 +2284,7 @@ pub async fn switch_tun_mode(
     } else {
         c.set_system_proxy("127.0.0.1", 2080);
     }
+    reset_live_client();
     Ok(())
 }
 
@@ -2272,9 +2477,16 @@ pub async fn restart_as_admin(
 }
 #[tauri::command]
 pub fn toggle_tun(enabled: bool, settings: tauri::State<std::sync::Mutex<SettingsManager>>) {
-    let mut s = settings.lock().unwrap();
-    s.settings.ui.tun_enabled = enabled;
-    let _ = s.save();
+    let auto_start_enabled = {
+        let mut s = settings.lock().unwrap();
+        s.settings.ui.tun_enabled = enabled;
+        let _ = s.save();
+        s.settings.ui.auto_start
+    };
+    #[cfg(windows)]
+    if enabled && auto_start_enabled && CoreManager::is_admin() {
+        let _ = sync_windows_autostart(true);
+    }
 }
 
 #[tauri::command]
@@ -2497,8 +2709,11 @@ pub fn set_theme(
 }
 
 #[tauri::command]
-pub async fn revive_tun() -> Result<bool, String> {
-    Ok(true)
+pub async fn revive_tun(
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+) -> Result<bool, String> {
+    let mut c = core.lock().unwrap();
+    Ok(c.is_alive())
 }
 
 #[tauri::command]
@@ -2546,24 +2761,38 @@ pub async fn test_all_tcp_ping(
 
 #[cfg(test)]
 mod tests {
-    use super::strip_runasadmin_flag;
+    use super::{build_autostart_task_xml, task_matches_expected, xml_escape};
 
     #[test]
-    fn strip_runasadmin_removes_standalone_flag() {
-        assert_eq!(strip_runasadmin_flag("~ RUNASADMIN"), None);
-        assert_eq!(strip_runasadmin_flag("RUNASADMIN"), None);
-        assert_eq!(strip_runasadmin_flag("  ~   runasadmin  "), None);
+    fn xml_escape_handles_special_characters() {
+        assert_eq!(xml_escape(r#"C:\Apps & Tools\<vx>"'a"#), r#"C:\Apps &amp; Tools\&lt;vx&gt;&quot;&apos;a"#);
     }
 
     #[test]
-    fn strip_runasadmin_preserves_other_compat_flags() {
-        assert_eq!(
-            strip_runasadmin_flag("~ RUNASADMIN HIGHDPIAWARE"),
-            Some("~ HIGHDPIAWARE".to_string())
+    fn autostart_task_xml_has_high_priority_elevated_battery_safe_settings() {
+        let exe = r#"C:\Program Files\vxray\vxray-rust.exe"#;
+        let dir = r#"C:\Program Files\vxray"#;
+        let xml = build_autostart_task_xml(r#"PC\sadra"#, exe, dir);
+        assert!(task_matches_expected(&xml, exe));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<Priority>4</Priority>"));
+    }
+
+    #[test]
+    fn task_matches_expected_rejects_legacy_slow_or_mismatched_tasks() {
+        let exe = r#"C:\Program Files\vxray\vxray-rust.exe"#;
+        let xml = build_autostart_task_xml(r#"PC\sadra"#, exe, r#"C:\Program Files\vxray"#);
+        assert!(!task_matches_expected(&xml, r#"D:\Other\vxray-rust.exe"#));
+        let slow = xml.replace("<Priority>4</Priority>", "<Priority>7</Priority>");
+        assert!(!task_matches_expected(&slow, exe));
+        let battery_blocked = xml.replace(
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>",
         );
-        assert_eq!(
-            strip_runasadmin_flag("HIGHDPIAWARE"),
-            Some("HIGHDPIAWARE".to_string())
-        );
+        assert!(!task_matches_expected(&battery_blocked, exe));
     }
 }

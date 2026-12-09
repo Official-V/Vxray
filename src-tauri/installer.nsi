@@ -249,24 +249,23 @@ Var AppStartMenuFolder
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_FINISH
 
-; Clear forced RUNASADMIN compat layer if previously set so Windows Run autostart
-; and RunAsUser finish launch are not blocked with ERROR_ELEVATION_REQUIRED.
-Function ClearRunAsAdminCompatFlag
+; Launch the app while respecting any user-configured RUNASADMIN compatibility flag.
+; RunAsUser (CreateProcessWithTokenW) fails with ERROR_ELEVATION_REQUIRED when RUNASADMIN
+; is set, so fall back to ExecShell in that case without wiping the user's preference.
+Function LaunchMainBinaryWithArgs
   ReadRegStr $0 HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
-  ${If} $0 == "~ RUNASADMIN"
-  ${OrIf} $0 == "RUNASADMIN"
-    DeleteRegValue HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
-  ${EndIf}
-  ReadRegStr $0 HKLM "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
-  ${If} $0 == "~ RUNASADMIN"
-  ${OrIf} $0 == "RUNASADMIN"
-    DeleteRegValue HKLM "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
+  ReadRegStr $1 HKLM "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${StrLoc} $2 "$0 $1" "RUNASADMIN" ">"
+  ${If} $2 != ""
+    ExecShell "open" "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+  ${Else}
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
   ${EndIf}
 FunctionEnd
 
 Function RunMainBinary
-  Call ClearRunAsAdminCompatFlag
-  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  StrCpy $R0 ""
+  Call LaunchMainBinaryWithArgs
 FunctionEnd
 
 ; Uninstaller Pages
@@ -509,8 +508,6 @@ Section Install
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-tun.exe)"'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (stat-tracker.exe)"'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-core.exe)"'
-  nsExec::Exec 'schtasks /Delete /F /TN "VxrayAutoStart"'
-  Call ClearRunAsAdminCompatFlag
 
   ; The force-kill above gives the app no chance to run its own teardown, so a session that was
   ; connected goes down with ProxyEnable still pointing at a port nothing will ever answer on.
@@ -642,8 +639,7 @@ Function .onInstSuccess
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $R0
-      Call ClearRunAsAdminCompatFlag
-      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+      Call LaunchMainBinaryWithArgs
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -691,6 +687,7 @@ Section Uninstall
     nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (stat-tracker.exe)"'
     nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-core.exe)"'
     nsExec::Exec 'schtasks /Delete /F /TN "VxrayAutoStart"'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Vxray"
   ${EndIf}
 
   ; Uninstalling is the one path with no recovery: the force-kill above skips the app's own

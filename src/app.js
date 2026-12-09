@@ -1452,7 +1452,8 @@ async function toggleConnection() {
   }
 
     try {
-        const result = await invoke('connect', { link, tunMode });
+        const reuseTun = Boolean(seamless && tunMode);
+        const result = await invoke('connect', { link, tunMode, reuseTun });
         
         if (!isRunning || connectedServerLink !== link) {
             log(t('log.aborted'));
@@ -1494,7 +1495,7 @@ async function toggleConnection() {
           }
           
           // Let IP checking run in background after a healthy delay to ensure old proxy socket is fully dead
-          setTimeout(() => checkIp(true), 300);
+          setTimeout(() => checkIp(true), (seamless && tunMode) ? 150 : 300);
           // The new link may carry a transport the app rules cannot ride on.
           refreshProcessRuleWarning();
       try { await invoke('save_last_connection', { link, tunMode }); } catch (_) {}
@@ -2065,7 +2066,7 @@ async function checkCoreHealth() {
             isRunning = false;
             isConnecting = false;
             selectedServerLink = savedLink;
-            await connectToLink(savedLink, true);
+            await connectToLink(savedLink, false);
             isReconnecting = false;
             // We do not reset consecutiveReconnects here; we wait for a successful connection to do it.
           } catch (e) {
@@ -2218,11 +2219,13 @@ async function handleSmartAdd() {
   const isProxy = PROXY_PREFIXES.some(p => text.toLowerCase().startsWith(p));
 
   if (text.startsWith('http') && text.includes('://') && !isProxy) {
-    // Subscription URL
+    // Subscription URL — fetch & validate before persisting so rejected/broken URLs don't create empty cards
     try {
+      await invoke('update_subscription', { url: text });
       await invoke('add_subscription', { url: text });
       input.value = '';
-      await updateAllSubscriptions();
+      await refreshServerList();
+      await refreshSubscriptions();
     } catch (e) {
       log(t('log.add_sub_failed', null, {err: e}));
     }
@@ -3996,11 +3999,7 @@ function addProcessRule(mode, exePath, chip) {
     // The adapter restart finished, so the capsule can leave its processing state. Restoring
     // here rather than waiting on the health poll is what keeps it from sitting on a spinner
     // after the tunnel is already back up.
-    if (wasRunning) updateSmartDash('connected');
-    // An application rule is pushed into the running TUN sidecar or core by the backend, which
-    // restarts only the adapter. Do NOT reconnect here on top of it: connect keeps a live TUN
-    // sidecar in place, so a reconnect would neither apply the rule nor help -- it would just
-    // make adding an app as slow as switching servers.
+    if (wasRunning && reloaded) updateSmartDash('connected');
     if (!reloaded && window.restartConnectionIfActive) window.restartConnectionIfActive();
   }).catch(e => {
     console.error(e);
@@ -4062,7 +4061,7 @@ function initRoutingPresets() {
           isRunning = false;
           isConnecting = false;
           refreshProcessRuleWarning();
-          await connectToLink(link, true);
+          await connectToLink(link, false);
         }
       } catch (e) {
         console.error('Failed to toggle proxy-only mode:', e);
@@ -4352,7 +4351,7 @@ function initSettingsListeners() {
     isRunning = false;
     isConnecting = false;
     refreshProcessRuleWarning();
-    await connectToLink(link, true);
+    await connectToLink(link, false);
   }
 
   // Export for global access by inline onclicks
@@ -5520,8 +5519,8 @@ async function executeBatchImport() {
     if (subscriptions.length > 0) {
       for (const subUrl of subscriptions) {
         try {
-          await invoke('add_subscription', { url: subUrl });
           await invoke('update_subscription', { url: subUrl });
+          await invoke('add_subscription', { url: subUrl });
           importedSubs++;
         } catch (e) {
           console.error(`Failed to add/update subscription ${subUrl}:`, e);

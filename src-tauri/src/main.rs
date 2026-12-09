@@ -258,7 +258,7 @@ fn main() {
     #[cfg(windows)]
     {
         let is_autostart_launch = args.iter().any(|arg| arg == "--autostart");
-        if !is_autostart_launch {
+        if !is_autostart_launch || has_wait_elevate {
             let _ = commands::sync_windows_autostart(settings_manager.settings.ui.auto_start);
             if !has_wait_elevate {
                 std::thread::spawn(|| {

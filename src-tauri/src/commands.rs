@@ -114,6 +114,7 @@ pub fn add_live_traffic(
     speed: u64,
     upload: Option<u64>,
     date: String,
+    hour: Option<String>,
     settings: tauri::State<std::sync::Mutex<crate::core::settings::SettingsManager>>,
 ) -> Result<serde_json::Value, String> {
     let mut s = settings.lock().unwrap();
@@ -136,6 +137,9 @@ pub fn add_live_traffic(
         server_upload = stat.total_upload;
         let daily = stat.daily_usage.entry(date.clone()).or_insert(0);
         *daily += speed;
+        if let Some(ref h) = hour {
+            stat.record_hourly(h, speed);
+        }
         stat.usage_history.clear();
     }
 
@@ -152,6 +156,9 @@ pub fn add_live_traffic(
         group_upload = stat.total_upload;
         let daily = stat.daily_usage.entry(date).or_insert(0);
         *daily += speed;
+        if let Some(ref h) = hour {
+            stat.record_hourly(h, speed);
+        }
         stat.usage_history.clear();
     }
 

@@ -17,6 +17,8 @@ pub struct ServerStats {
     #[serde(default)]
     pub daily_usage: std::collections::HashMap<String, u64>,
     #[serde(default)]
+    pub hourly_usage: std::collections::HashMap<String, u64>,
+    #[serde(default)]
     pub ping_history: Vec<u64>,
     #[serde(default)]
     pub total_used: u64,
@@ -24,6 +26,25 @@ pub struct ServerStats {
     // is the half that used to be discarded at the single call site that reads it.
     #[serde(default)]
     pub total_upload: u64,
+}
+
+const MAX_HOURLY_BUCKETS: usize = 336; // 14 days of hourly granularity
+
+impl ServerStats {
+    pub fn record_hourly(&mut self, hour_key: &str, bytes: u64) {
+        if hour_key.is_empty() || bytes == 0 {
+            return;
+        }
+        *self.hourly_usage.entry(hour_key.to_string()).or_insert(0) += bytes;
+        if self.hourly_usage.len() > MAX_HOURLY_BUCKETS {
+            let mut keys: Vec<String> = self.hourly_usage.keys().cloned().collect();
+            keys.sort();
+            let to_remove = keys.len().saturating_sub(MAX_HOURLY_BUCKETS);
+            for old_key in keys.into_iter().take(to_remove) {
+                self.hourly_usage.remove(&old_key);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -1130,5 +1151,21 @@ mod tests {
         assert!(!raw_settings.contains("\"stats\""));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hourly_usage_accumulates_and_prunes_oldest_buckets() {
+        let mut stats = ServerStats::default();
+        for i in 0..350 {
+            let day = 1 + (i / 24);
+            let hour = i % 24;
+            let key = format!("2026-12-{:02} {:02}:00", day, hour);
+            stats.record_hourly(&key, 1024);
+        }
+        assert_eq!(stats.hourly_usage.len(), MAX_HOURLY_BUCKETS);
+        assert!(!stats.hourly_usage.contains_key("2026-12-01 00:00"));
+        assert_eq!(stats.hourly_usage.get("2026-12-15 13:00"), Some(&1024));
+        stats.record_hourly("2026-12-15 13:00", 512);
+        assert_eq!(stats.hourly_usage.get("2026-12-15 13:00"), Some(&1536));
     }
 }

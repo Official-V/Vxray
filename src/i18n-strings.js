@@ -71,6 +71,10 @@ const I18N_STRINGS = {
   "subs.empty.desc": { en: "Paste a subscription URL above and click Add to start managing your proxies.", fa: "لینک اشتراک رو تو کادر بالا بچسبون و «افزودن» رو بزن تا پروکسی‌هات لود بشن.", ru: "Вставьте URL подписки выше и нажмите «Добавить», чтобы начать управлять прокси.", zh: "在上方粘贴订阅地址并点击「添加」，即可开始管理您的代理。", tr: "Yukarıya abonelik adresini yapıştırın ve proxy'lerinizi yönetmeye başlamak için Ekle'ye tıklayın." },
   "subs.quota.unlimited": { en: "Unlimited Quota", fa: "ترافیک نامحدود", ru: "Безлимитный трафик", zh: "不限流量", tr: "Sınırsız Kota" },
   "subs.days_left": { en: "{n} day left|{n} days left", fa: "{n} روز باقیمانده", ru: "Остался {n} день|Осталось {n} дн.", zh: "剩余 {n} 天", tr: "{n} gün kaldı" },
+  "subs.expired": { en: "Expired", fa: "منقضی‌شده", ru: "Истекла", zh: "已过期", tr: "Süresi doldu" },
+  "subs.time_left_days": { en: "{d}d left", fa: "{d} روز", ru: "{d} дн.", zh: "剩 {d} 天", tr: "{d}g kaldı" },
+  "subs.time_left_hours": { en: "{h}h left", fa: "{h} ساعت", ru: "{h} ч.", zh: "剩 {h} 小时", tr: "{h}s kaldı" },
+  "subs.time_left_mins": { en: "{m}m left", fa: "{m} دقیقه", ru: "{m} мин.", zh: "剩 {m} 分钟", tr: "{m}dk kaldı" },
   "subs.badge.auto_interval": { en: "Auto: {n}h", fa: "خودکار: هر {n} ساعت", ru: "Авто: {n} ч.", zh: "自动：{n} 小时", tr: "Otomatik: {n} sa." },
   "subs.badge.manual": { en: "Manual", fa: "دستی", ru: "Вручную", zh: "手动", tr: "Manuel" },
   "subs.badge.pinned": { en: "Pinned", fa: "سنجاق شده", ru: "Закреплено", zh: "已固定", tr: "Sabitlendi" },
@@ -286,6 +290,10 @@ const I18N_STRINGS = {
   "stats.not_available": { en: "-", fa: "-", ru: "-", zh: "-", tr: "-" },
   "stats.no_ping": { en: "- ms", fa: "- ms", ru: "- мс", zh: "- ms", tr: "- ms" },
   "stats.no_traffic_data": { en: "No traffic data recorded yet", fa: "هنوز ترافیکی ثبت نشده", ru: "Трафик ещё не зафиксирован", zh: "暂无流量记录", tr: "Henüz trafik kaydedilmedi" },
+  "stats.daily": { en: "Daily", fa: "روزانه", ru: "По дням", zh: "按天", tr: "Günlük" },
+  "stats.hourly": { en: "Hourly", fa: "ساعتی", ru: "По часам", zh: "按小时", tr: "Saatlik" },
+  "stats.scrub_hint": { en: "Click or drag on chart to inspect", fa: "برای بررسی دقیق روی نمودار کلیک یا حرکت دهید", ru: "Нажмите или проведите по графику", zh: "点击或拖动图表查看详情", tr: "İncelemek için grafikte tıklayın veya sürükleyin" },
+  "stats.share_of_total": { en: "{pct}% of shown period", fa: "{pct}% از بازه نمایش‌داده‌شده", ru: "{pct}% за период", zh: "占所示时段 {pct}%", tr: "Dönemin %{pct}'i" },
 
   // ---- Edit subscription modal ----
   "modal.edit_sub.title": { en: "Edit Subscription", fa: "ویرایش اشتراک", ru: "Изменить подписку", zh: "编辑订阅", tr: "Aboneliği Düzenle" },

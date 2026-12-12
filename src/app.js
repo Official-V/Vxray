@@ -900,22 +900,20 @@ async function refreshServerList() {
       if (hasDataQuota || hasExpireQuota) {
         const cluster = document.createElement('div');
         cluster.className = 'group-quota-cluster';
+        const popoverParts = [];
 
         if (hasDataQuota) {
           const used = (groupData.upload || 0) + (groupData.download || 0);
-          const remaining = groupData.total - used;
+          const remaining = Math.max(0, groupData.total - used);
           const remainingPct = Math.max(0, Math.min(100, Math.round((remaining / groupData.total) * 100)));
+          const colorClass = remainingPct <= 20 ? 'critical' : remainingPct <= 50 ? 'warning' : 'success';
+          popoverParts.push(`${formatBytes(remaining)} / ${formatBytes(groupData.total)}`);
 
-          const wrapper = document.createElement('div');
-          wrapper.className = 'group-traffic-ring-wrapper';
-          wrapper.title = `${t('stats.traffic_left')}: ${formatBytes(remaining > 0 ? remaining : 0)} / ${formatBytes(groupData.total)} (${remainingPct}%)`;
-
-          const text = document.createElement('div');
-          text.className = 'group-traffic-ring-text';
-          text.textContent = formatBytes(remaining > 0 ? remaining : 0) + ' / ' + formatBytes(groupData.total);
+          const shell = document.createElement('div');
+          shell.className = 'group-ring-shell ' + colorClass;
 
           const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-          svg.setAttribute('viewBox', '-4 -4 44 44');
+          svg.setAttribute('viewBox', '-1 -1 38 38');
           svg.setAttribute('class', 'circular-chart');
 
           const pathBg = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -923,37 +921,31 @@ async function refreshServerList() {
           pathBg.setAttribute('d', 'M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831');
 
           const pathFill = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-          const colorClass = remainingPct <= 20 ? 'critical' : remainingPct <= 50 ? 'warning' : 'success';
           pathFill.setAttribute('class', 'circle-fill ' + colorClass);
           pathFill.setAttribute('stroke-dasharray', remainingPct + ', 100');
           pathFill.setAttribute('d', 'M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831');
 
+          const dataVal = document.createElement('span');
+          dataVal.className = 'ring-inner-value';
+          dataVal.textContent = remainingPct + '%';
+
           svg.appendChild(pathBg);
           svg.appendChild(pathFill);
-
-          wrapper.appendChild(text);
-          wrapper.appendChild(svg);
-          cluster.appendChild(wrapper);
-        }
-
-        if (hasDataQuota && hasExpireQuota) {
-          const sep = document.createElement('span');
-          sep.className = 'group-quota-sep';
-          cluster.appendChild(sep);
+          shell.appendChild(svg);
+          shell.appendChild(dataVal);
+          cluster.appendChild(shell);
         }
 
         if (hasExpireQuota) {
           const expInfo = computeExpireInfo(groupData.expire);
-          const timeWrapper = document.createElement('div');
-          timeWrapper.className = 'group-time-ring-wrapper';
-          timeWrapper.title = expInfo.fullTitle;
+          popoverParts.push(expInfo.compactText);
 
           const shell = document.createElement('div');
-          shell.className = 'time-ring-shell ' + expInfo.statusClass;
+          shell.className = 'group-ring-shell ' + expInfo.statusClass;
 
           const tSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-          tSvg.setAttribute('viewBox', '-4 -4 44 44');
-          tSvg.setAttribute('class', 'circular-chart time-ring');
+          tSvg.setAttribute('viewBox', '-1 -1 38 38');
+          tSvg.setAttribute('class', 'circular-chart');
 
           const tBg = document.createElementNS('http://www.w3.org/2000/svg', 'path');
           tBg.setAttribute('class', 'circle-bg');
@@ -967,27 +959,19 @@ async function refreshServerList() {
           tSvg.appendChild(tBg);
           tSvg.appendChild(tFill);
 
-          const clockIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-          clockIcon.setAttribute('viewBox', '0 0 24 24');
-          clockIcon.setAttribute('fill', 'none');
-          clockIcon.setAttribute('stroke', 'currentColor');
-          clockIcon.setAttribute('stroke-width', '2.4');
-          clockIcon.setAttribute('stroke-linecap', 'round');
-          clockIcon.setAttribute('stroke-linejoin', 'round');
-          clockIcon.setAttribute('class', 'time-ring-icon');
-          clockIcon.innerHTML = '<polyline points="12 6 12 12 16 14"></polyline>';
+          const miniLabel = document.createElement('span');
+          miniLabel.className = 'ring-inner-value';
+          miniLabel.textContent = expInfo.ringShort;
 
           shell.appendChild(tSvg);
-          shell.appendChild(clockIcon);
-
-          const pill = document.createElement('span');
-          pill.className = 'group-time-pill ' + expInfo.statusClass;
-          pill.innerHTML = `<span>${escapeHtml(expInfo.compactText)}</span><span class="group-time-extra">· ${escapeHtml(expInfo.dateStr)}</span>`;
-
-          timeWrapper.appendChild(shell);
-          timeWrapper.appendChild(pill);
-          cluster.appendChild(timeWrapper);
+          shell.appendChild(miniLabel);
+          cluster.appendChild(shell);
         }
+
+        const popover = document.createElement('div');
+        popover.className = 'group-quota-popover';
+        popover.textContent = popoverParts.join('  ·  ');
+        cluster.appendChild(popover);
 
         header.appendChild(cluster);
       }
@@ -2167,7 +2151,7 @@ async function testAllLatency() {
 
   testingActive = true;
   shouldStopTesting = false;
-  invoke('start_latency_tests').catch(()=>{});
+  await invoke('start_latency_tests').catch(()=>{});
   if (btnTest) btnTest.textContent = t('ping.stop_testing');
 
   const links = [];
@@ -2178,7 +2162,9 @@ async function testAllLatency() {
   });
 
   if (links.length === 0) {
-    finishLatencyTest();
+    testingActive = false;
+    shouldStopTesting = false;
+    if (btnTest) { btnTest.disabled = false; btnTest.textContent = t('group.test_latency'); }
     return;
   }
 
@@ -2239,13 +2225,14 @@ function isElementLoading(el) {
 }
 
 function createGlowLoaderMarkup() {
-  return '<span class="latency-glow-loader" aria-label="Testing"><span class="latency-glow-beam"></span><span class="latency-glow-orb"></span></span>';
+  return '<span class="latency-spinner" aria-hidden="true"></span>';
 }
 
 async function pingSingleItem(link) {
   // Allow concurrent single-server pings (don't block on testingActive)
   // Only block if a full testAllLatency is in progress
   if (testingActive) return;
+  await invoke('start_latency_tests').catch(() => {});
   updateLatencyUi(link, '__loading__');
 
   try {
@@ -2267,65 +2254,37 @@ function updateLatencyUi(link, latency) {
 function updateLatencyDisplay(el, latency, opts = {}) {
   if (!el) return;
   const animate = opts.animate !== false;
-  const wasLoading = isElementLoading(el);
   const wantLoading = isLatencyLoadingValue(latency);
 
-  // Avoid restarting the loader animation if it's already glowing smoothly
-  if (wantLoading && wasLoading) {
-    return;
-  }
-
-  const token = (el._latAnimToken || 0) + 1;
-  el._latAnimToken = token;
-
   if (wantLoading) {
-    const hadContent = el.textContent.trim().length > 0;
-    const paintLoader = () => {
-      if (el._latAnimToken !== token) return;
-      el.className = 'server-latency is-loading';
-      el.innerHTML = createGlowLoaderMarkup();
-    };
-    if (animate && hadContent) {
-      el.classList.remove('latency-reveal');
-      el.classList.add('latency-fading-out');
-      setTimeout(paintLoader, 130);
-    } else {
-      paintLoader();
-    }
+    if (isElementLoading(el)) return;
+    el.className = 'server-latency is-loading';
+    el.innerHTML = createGlowLoaderMarkup();
     return;
   }
 
-  const applyFinal = () => {
-    if (el._latAnimToken !== token) return;
-    if (latency === null || latency === undefined || latency === '') {
-      el.textContent = '';
-      el.className = 'server-latency';
-      return;
-    }
-
-    let colorCls = 'red';
-    let text = String(latency);
-    if (typeof latency === 'number') {
-      text = `${latency} ms`;
-      if (latency < 0) {
-        colorCls = 'red';
-      } else if (latency < 500) {
-        colorCls = 'green';
-      } else {
-        colorCls = 'yellow';
-      }
-    }
-
-    el.textContent = text;
-    el.className = `server-latency ${colorCls}` + (animate ? ' latency-reveal' : '');
-  };
-
-  if (animate && wasLoading) {
-    el.classList.add('latency-fading-out');
-    setTimeout(applyFinal, 115);
-  } else {
-    applyFinal();
+  // Always update synchronously so cleanup loops never mistake an answered chip for still-loading.
+  if (latency === null || latency === undefined || latency === '') {
+    el.textContent = '';
+    el.className = 'server-latency';
+    return;
   }
+
+  let colorCls = 'red';
+  let text = String(latency);
+  if (typeof latency === 'number') {
+    text = `${latency} ms`;
+    if (latency < 0) {
+      colorCls = 'red';
+    } else if (latency < 500) {
+      colorCls = 'green';
+    } else {
+      colorCls = 'yellow';
+    }
+  }
+
+  el.textContent = text;
+  el.className = `server-latency ${colorCls}` + (animate ? ' latency-fade-in' : '');
 }
 
 // ===== Settings =====
@@ -2487,7 +2446,7 @@ async function pingGroup(groupKey) {
   if (testingActive) return;
   testingActive = true;
   shouldStopTesting = false;
-  invoke('start_latency_tests').catch(()=>{});
+  await invoke('start_latency_tests').catch(()=>{});
 
   const groupEl = document.querySelector(`.sub-group[data-group-key="${groupKey}"]`);
   if (!groupEl) { testingActive = false; return; }
@@ -2503,30 +2462,33 @@ async function pingGroup(groupKey) {
   items.forEach(item => {
     links.push(item.dataset.link);
     const latEl = item.querySelector('.server-latency');
-    if (latEl) updateLatencyDisplay(latEl, t('ping.testing'));
+    if (latEl) updateLatencyDisplay(latEl, '__loading__', { animate: true });
   });
-  links.forEach(link => updateLatencyUi(link, t('ping.testing')));
-    try {
-      const results = await invoke('test_all_latency', { links });
-      const parsed = typeof results === 'string' ? JSON.parse(results) : results;
 
-      for (const [link, latency] of Object.entries(parsed)) {
-        updateLatencyUi(link, latency);
-      }
-    } catch (e) {
+  const answered = new Set();
+  try {
+    const results = await invoke('test_all_latency', { links });
+    const parsed = typeof results === 'string' ? JSON.parse(results) : results;
+
+    for (const [link, latency] of Object.entries(parsed)) {
+      answered.add(link);
+      updateLatencyUi(link, latency);
+    }
+  } catch (e) {
     if (!shouldStopTesting) {
-      links.forEach(link => updateLatencyUi(link, 'Error'));
+      links.forEach(link => {
+        answered.add(link);
+        updateLatencyUi(link, 'Error');
+      });
     }
   }
 
-  // A failed or partial response leaves the chips the backend never answered on the translated
-  // "Testing..." string for good, which reads as a test that never finished. Anything still
-  // showing the placeholder has no result to show, on either exit path.
-  const placeholder = t('ping.testing');
+  // Only clear chips that truly received no answer from the backend.
   items.forEach(item => {
+    if (answered.has(item.dataset.link)) return;
     const latEl = item.querySelector('.server-latency');
-    if (latEl && (isElementLoading(latEl) || latEl.textContent === placeholder || latEl.textContent === '...')) {
-      updateLatencyDisplay(latEl, '');
+    if (latEl && isElementLoading(latEl)) {
+      updateLatencyDisplay(latEl, '', { animate: false });
     }
   });
 
@@ -2563,17 +2525,16 @@ async function tcpPingGroup(groupKey) {
 
     const results = await invoke('test_all_tcp_ping', { links });
     const parsed = typeof results === 'string' ? JSON.parse(results) : results;
+    const answered = new Set();
 
     for (const [link, ms] of Object.entries(parsed)) {
+      answered.add(link);
       updateTcpLatencyUi(link, ms);
     }
-    // A partial or failed response never touches the links the backend did not answer for, so
-    // without this they sit on the loader painted before the invoke forever -- indistinguishable
-    // from a test that is still running. Clearing every chip still showing the placeholder is
-    // also what makes a total failure read as finished rather than hung.
     items.forEach(item => {
+      if (answered.has(item.dataset.link)) return;
       const latEl = document.getElementById(`tcp-latency-${hashCode(item.dataset.link)}`);
-      if (latEl && (isElementLoading(latEl) || latEl.textContent === '...' || latEl.textContent === 'Testing...')) {
+      if (latEl && isElementLoading(latEl)) {
         updateTcpLatencyDisplay(latEl, -1, { animate: true });
       }
     });
@@ -2593,60 +2554,32 @@ function updateTcpLatencyUi(link, ms) {
 function updateTcpLatencyDisplay(el, ms, opts = {}) {
   if (!el) return;
   const animate = opts.animate !== false;
-  const wasLoading = isElementLoading(el);
   const wantLoading = isLatencyLoadingValue(ms);
 
-  if (wantLoading && wasLoading) {
-    return;
-  }
-
-  const token = (el._latAnimToken || 0) + 1;
-  el._latAnimToken = token;
-
   if (wantLoading) {
-    const hadContent = el.textContent.trim().length > 0;
-    const paintLoader = () => {
-      if (el._latAnimToken !== token) return;
-      el.className = 'server-latency tcp is-loading';
-      el.innerHTML = createGlowLoaderMarkup();
-    };
-    if (animate && hadContent) {
-      el.classList.remove('latency-reveal');
-      el.classList.add('latency-fading-out');
-      setTimeout(paintLoader, 130);
-    } else {
-      paintLoader();
-    }
+    if (isElementLoading(el)) return;
+    el.className = 'server-latency tcp is-loading';
+    el.innerHTML = createGlowLoaderMarkup();
     return;
   }
 
-  const applyFinal = () => {
-    if (el._latAnimToken !== token) return;
-    if (ms === null || ms === undefined || ms === '') {
-      el.textContent = '';
-      el.className = 'server-latency tcp';
-      return;
-    }
+  if (ms === null || ms === undefined || ms === '') {
+    el.textContent = '';
+    el.className = 'server-latency tcp';
+    return;
+  }
 
-    if (typeof ms === 'number') {
-      if (ms < 0) {
-        el.textContent = 'TCP —';
-        el.className = 'server-latency tcp red' + (animate ? ' latency-reveal' : '');
-      } else {
-        el.textContent = `TCP ${ms} ms`;
-        el.className = 'server-latency tcp ' + (ms < 500 ? 'green' : 'yellow') + (animate ? ' latency-reveal' : '');
-      }
+  if (typeof ms === 'number') {
+    if (ms < 0) {
+      el.textContent = 'TCP —';
+      el.className = 'server-latency tcp red' + (animate ? ' latency-fade-in' : '');
     } else {
-      el.textContent = String(ms);
-      el.className = 'server-latency tcp red' + (animate ? ' latency-reveal' : '');
+      el.textContent = `TCP ${ms} ms`;
+      el.className = 'server-latency tcp ' + (ms < 500 ? 'green' : 'yellow') + (animate ? ' latency-fade-in' : '');
     }
-  };
-
-  if (animate && wasLoading) {
-    el.classList.add('latency-fading-out');
-    setTimeout(applyFinal, 115);
   } else {
-    applyFinal();
+    el.textContent = String(ms);
+    el.className = 'server-latency tcp red' + (animate ? ' latency-fade-in' : '');
   }
 }
 
@@ -3177,27 +3110,31 @@ function computeExpireInfo(expireTs) {
   const statusClass = (expired || daysExact <= 2) ? 'critical' : (daysExact <= 7 ? 'warning' : 'time-healthy');
 
   let compactText;
+  let ringShort;
   if (expired) {
     compactText = t('subs.expired');
+    ringShort = '0d';
   } else if (daysFloor >= 1) {
     compactText = t('subs.time_left_days', null, { d: daysFloor });
+    ringShort = daysFloor > 99 ? '99+' : `${daysFloor}d`;
   } else if (hoursRem >= 1) {
     compactText = t('subs.time_left_hours', null, { h: hoursRem });
+    ringShort = `${hoursRem}h`;
   } else {
     compactText = t('subs.time_left_mins', null, { m: minsRem });
+    ringShort = `${minsRem}m`;
   }
 
   const expDate = new Date(expireTs * 1000);
   const dateStr = expDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  const longDateStr = expDate.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   const detailLeft = expired
     ? t('subs.expired')
     : (daysFloor >= 1
       ? `${daysFloor}d ${hoursRem}h`
       : (hoursRem >= 1 ? `${hoursRem}h ${minsRem}m` : `${minsRem}m`));
-  const fullTitle = `${detailLeft} · ${longDateStr}`;
+  const fullTitle = `${detailLeft} · ${dateStr}`;
 
-  return { secsLeft, expired, daysFloor, hoursRem, minsRem, pct, statusClass, compactText, dateStr, fullTitle };
+  return { secsLeft, expired, daysFloor, hoursRem, minsRem, pct, statusClass, compactText, ringShort, dateStr, fullTitle };
 }
 
 async function refreshSubscriptions() {
@@ -3240,7 +3177,6 @@ async function refreshSubscriptions() {
             <div class="sub-quota-bar-wrapper" style="flex:1; margin-top:0;">
               <div class="sub-quota-bar-fill ${expInfo.statusClass}" style="width: ${expInfo.pct}%;"></div>
             </div>
-            <span class="sub-quota-expire" style="font-size:10.5px;">${escapeHtml(expInfo.dateStr)}</span>
           </div>
         `;
       };
@@ -5151,18 +5087,19 @@ function buildUsageSeries(dailyUsage, hourlyUsage, mode) {
       }
     }
 
+    const firstDayPart = (keys[0] || '').split(' ')[0];
+    const lastDayPart = (keys[keys.length - 1] || '').split(' ')[0];
+    const multiDay = firstDayPart !== lastDayPart;
+
     return keys.map(k => {
       const dt = parseHourKey(k);
-      const endDt = new Date(dt.getTime() + 3600000);
       const hStart = String(dt.getHours()).padStart(2, '0') + ':00';
-      const hEnd = String(endDt.getHours()).padStart(2, '0') + ':00';
       const shortDate = dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
       return {
         key: k,
         value: hourlyMap[k] || 0,
-        axisLabel: `${shortDate} ${hStart}`,
-        fullLabel: `${shortDate} · ${hStart} – ${hEnd}`,
-        subInfo: null,
+        axisLabel: multiDay ? `${shortDate} ${hStart}` : hStart,
+        fullLabel: `${shortDate}, ${hStart}`,
       };
     });
   }
@@ -5202,28 +5139,14 @@ function buildUsageSeries(dailyUsage, hourlyUsage, mode) {
     }
   }
 
-  // Pre-compute peak hour per day if hourly buckets exist
-  const peakHourByDay = {};
-  for (const [hk, bytes] of Object.entries(hourlyMap)) {
-    if (!bytes) continue;
-    const [dKey, timePart] = hk.split(' ');
-    if (!dKey || !timePart) continue;
-    if (!peakHourByDay[dKey] || bytes > peakHourByDay[dKey].bytes) {
-      peakHourByDay[dKey] = { time: timePart, bytes };
-    }
-  }
-
   return dates.map(dateStr => {
     const dt = parseDateKey(dateStr);
     const axisLabel = dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    const fullLabel = dt.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-    const peak = peakHourByDay[dateStr];
     return {
       key: dateStr,
       value: dailyMap[dateStr] || 0,
       axisLabel,
-      fullLabel,
-      peakHour: peak ? peak.time : null,
+      fullLabel: axisLabel,
     };
   });
 }
@@ -5232,13 +5155,6 @@ function ensureUsageGraphChrome(canvas) {
   if (canvas._ugChrome) return canvas._ugChrome;
   const parent = canvas.parentElement;
   if (!parent) return null;
-
-  const toolbar = document.createElement('div');
-  toolbar.className = 'usage-graph-toolbar';
-
-  const readout = document.createElement('div');
-  readout.className = 'usage-graph-readout';
-  readout.textContent = t('stats.scrub_hint');
 
   const modeSwitch = document.createElement('div');
   modeSwitch.className = 'usage-mode-switch';
@@ -5258,8 +5174,6 @@ function ensureUsageGraphChrome(canvas) {
 
   modeSwitch.appendChild(btnDaily);
   modeSwitch.appendChild(btnHourly);
-  toolbar.appendChild(readout);
-  toolbar.appendChild(modeSwitch);
 
   const stage = document.createElement('div');
   stage.className = 'usage-graph-stage';
@@ -5267,12 +5181,12 @@ function ensureUsageGraphChrome(canvas) {
   const tooltip = document.createElement('div');
   tooltip.className = 'usage-graph-tooltip';
 
-  parent.insertBefore(toolbar, canvas);
   parent.insertBefore(stage, canvas);
   stage.appendChild(canvas);
+  stage.appendChild(modeSwitch);
   stage.appendChild(tooltip);
 
-  const chrome = { toolbar, readout, modeSwitch, btnDaily, btnHourly, stage, tooltip };
+  const chrome = { modeSwitch, btnDaily, btnHourly, stage, tooltip };
   canvas._ugChrome = chrome;
 
   const state = {
@@ -5282,19 +5196,32 @@ function ensureUsageGraphChrome(canvas) {
     series: [],
     points: [],
     layout: null,
+    colors: null,
+    cachedW: 0,
+    cachedH: 0,
+    cachedDpr: 0,
+    dataDirty: true,
+    rafId: 0,
     activeIndex: -1,
     pinnedIndex: -1,
     isDragging: false,
-    pointerX: null,
   };
   canvas._ugState = state;
+
+  const schedulePaint = () => {
+    if (state.rafId) return;
+    state.rafId = requestAnimationFrame(() => {
+      state.rafId = 0;
+      paintUsageGraph(canvas);
+    });
+  };
 
   const setMode = (nextMode) => {
     if (state.mode === nextMode) return;
     state.mode = nextMode;
     state.activeIndex = -1;
     state.pinnedIndex = -1;
-    state.pointerX = null;
+    state.dataDirty = true;
     btnDaily.classList.toggle('active', nextMode === 'daily');
     btnHourly.classList.toggle('active', nextMode === 'hourly');
     paintUsageGraph(canvas);
@@ -5303,47 +5230,36 @@ function ensureUsageGraphChrome(canvas) {
   btnHourly.addEventListener('click', (e) => { e.stopPropagation(); setMode('hourly'); });
 
   const pickIndexFromClientX = (clientX) => {
-    if (!state.points.length || !state.layout) return { idx: -1, localX: 0 };
+    if (!state.points.length || !state.layout) return -1;
     const rect = canvas.getBoundingClientRect();
     const localX = clientX - rect.left;
     const { padLeft, graphW } = state.layout;
     const clampedX = Math.max(padLeft, Math.min(padLeft + graphW, localX));
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < state.points.length; i++) {
-      const dist = Math.abs(state.points[i].x - clampedX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    return { idx: bestIdx, localX: clampedX };
+    if (state.points.length === 1) return 0;
+    const ratio = (clampedX - padLeft) / graphW;
+    return Math.max(0, Math.min(state.points.length - 1, Math.round(ratio * (state.points.length - 1))));
   };
 
   canvas.addEventListener('pointerdown', (e) => {
     if (!state.points.length) return;
     e.stopPropagation();
-    const { idx, localX } = pickIndexFromClientX(e.clientX);
+    const idx = pickIndexFromClientX(e.clientX);
     if (idx < 0) return;
     state.isDragging = true;
     state.activeIndex = idx;
     state.pinnedIndex = idx;
-    state.pointerX = localX;
     stage.classList.add('is-dragging');
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-    paintUsageGraph(canvas);
+    schedulePaint();
   });
 
   canvas.addEventListener('pointermove', (e) => {
     if (!state.points.length) return;
-    const { idx, localX } = pickIndexFromClientX(e.clientX);
-    if (idx < 0) return;
+    const idx = pickIndexFromClientX(e.clientX);
+    if (idx < 0 || idx === state.activeIndex) return;
     state.activeIndex = idx;
-    state.pointerX = localX;
-    if (state.isDragging) {
-      state.pinnedIndex = idx;
-    }
-    paintUsageGraph(canvas);
+    if (state.isDragging) state.pinnedIndex = idx;
+    schedulePaint();
   });
 
   const endDrag = (e) => {
@@ -5351,20 +5267,17 @@ function ensureUsageGraphChrome(canvas) {
     state.isDragging = false;
     stage.classList.remove('is-dragging');
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
-    paintUsageGraph(canvas);
+    schedulePaint();
   };
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
 
   canvas.addEventListener('pointerleave', () => {
     if (state.isDragging) return;
-    state.pointerX = null;
-    if (state.pinnedIndex >= 0 && state.pinnedIndex < state.points.length) {
-      state.activeIndex = state.pinnedIndex;
-    } else {
-      state.activeIndex = -1;
-    }
-    paintUsageGraph(canvas);
+    const nextIdx = (state.pinnedIndex >= 0 && state.pinnedIndex < state.points.length) ? state.pinnedIndex : -1;
+    if (nextIdx === state.activeIndex) return;
+    state.activeIndex = nextIdx;
+    schedulePaint();
   });
 
   return chrome;
@@ -5378,48 +5291,67 @@ function paintUsageGraph(canvas) {
   const state = canvas._ugState;
   const chrome = canvas._ugChrome;
 
-  // Refresh localized toolbar button text in case user switched language
-  chrome.btnDaily.textContent = t('stats.daily');
-  chrome.btnHourly.textContent = t('stats.hourly');
-  const hasHourly = Object.keys(state.hourlyUsage || {}).length > 0;
-  chrome.modeSwitch.style.display = hasHourly ? 'inline-flex' : 'none';
-  if (!hasHourly && state.mode === 'hourly') {
-    state.mode = 'daily';
-  }
-  chrome.btnDaily.classList.toggle('active', state.mode === 'daily');
-  chrome.btnHourly.classList.toggle('active', state.mode === 'hourly');
-
-  const series = buildUsageSeries(state.dailyUsage, state.hourlyUsage, state.mode);
-  state.series = series;
-
-  const cssVar = (name, fallback) => {
-    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-    return v || fallback;
-  };
-  const grid = cssVar('--ov-006', 'rgba(255,255,255,0.06)');
-  const axis = cssVar('--text-faint', '#888888');
-  const dotFill = cssVar('--solid-inv', '#000000');
-  const crosshairColor = cssVar('--ov-035', 'rgba(255,255,255,0.35)');
-  const lineColor = 'rgba(74, 222, 128, 1)';
-
   const dpr = window.devicePixelRatio || 1;
-  const stageW = Math.round(chrome.stage.clientWidth) || Math.round(chrome.stage.getBoundingClientRect().width) || 520;
-  const stageH = Math.round(chrome.stage.clientHeight) || Math.round(chrome.stage.getBoundingClientRect().height) || 160;
-  const w = Math.max(180, stageW);
-  const h = Math.max(110, stageH);
+  const w = Math.max(180, Math.round(chrome.stage.clientWidth) || 520);
+  const h = Math.max(110, Math.round(chrome.stage.clientHeight) || 150);
+  const themeKey = document.documentElement.getAttribute('data-theme') || 'dark';
+  const sizeChanged = (w !== state.cachedW || h !== state.cachedH || dpr !== state.cachedDpr);
 
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
+  if (state.dataDirty || sizeChanged || !state.colors || themeKey !== state.cachedTheme) {
+    state.cachedTheme = themeKey;
+    chrome.btnDaily.textContent = t('stats.daily');
+    chrome.btnHourly.textContent = t('stats.hourly');
+    const hasHourly = Object.keys(state.hourlyUsage || {}).length > 0;
+    chrome.modeSwitch.style.display = hasHourly ? 'inline-flex' : 'none';
+    if (!hasHourly && state.mode === 'hourly') state.mode = 'daily';
+    chrome.btnDaily.classList.toggle('active', state.mode === 'daily');
+    chrome.btnHourly.classList.toggle('active', state.mode === 'hourly');
+
+    const rootStyle = getComputedStyle(document.documentElement);
+    state.colors = {
+      grid: rootStyle.getPropertyValue('--ov-006').trim() || 'rgba(255,255,255,0.06)',
+      axis: rootStyle.getPropertyValue('--text-faint').trim() || '#888888',
+      dotFill: rootStyle.getPropertyValue('--solid-inv').trim() || '#000000',
+      crosshair: rootStyle.getPropertyValue('--ov-035').trim() || 'rgba(255,255,255,0.35)',
+    };
+
+    state.series = buildUsageSeries(state.dailyUsage, state.hourlyUsage, state.mode);
+
+    if (sizeChanged) {
+      state.cachedW = w;
+      state.cachedH = h;
+      state.cachedDpr = dpr;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const padBottom = 24;
+    const padTop = 14;
+    const padLeft = 58;
+    const padRight = 18;
+    const graphW = Math.max(10, w - padLeft - padRight);
+    const graphH = Math.max(10, h - padBottom - padTop);
+    const maxUsage = state.series.length ? (Math.max(...state.series.map(s => s.value)) * 1.15 || 1) : 1;
+    const stepX = state.series.length > 1 ? (graphW / (state.series.length - 1)) : 0;
+    state.layout = { w, h, padLeft, padRight, padTop, padBottom, graphW, graphH, maxUsage, stepX };
+    state.points = state.series.map((item, i) => ({
+      x: padLeft + (i * stepX),
+      y: padTop + graphH - ((item.value / maxUsage) * graphH),
+    }));
+    state.dataDirty = false;
+  }
+
+  const { grid, axis, dotFill, crosshair } = state.colors;
+  const lineColor = 'rgba(74, 222, 128, 1)';
+  const series = state.series;
+  const points = state.points;
+  const { padLeft, padTop, graphW, graphH, maxUsage, stepX } = state.layout;
+
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
   if (series.length === 0) {
-    state.points = [];
-    state.layout = null;
     chrome.tooltip.classList.remove('visible');
-    chrome.readout.classList.remove('is-active');
-    chrome.readout.textContent = t('stats.scrub_hint');
-
     ctx.strokeStyle = grid;
     ctx.beginPath();
     ctx.moveTo(30, h - 24);
@@ -5434,19 +5366,7 @@ function paintUsageGraph(canvas) {
     return;
   }
 
-  const usages = series.map(s => s.value);
-  const totalPeriod = usages.reduce((a, b) => a + b, 0);
-  const maxUsage = Math.max(...usages) * 1.15 || 1;
-
-  const padBottom = 24;
-  const padTop = 14;
-  const padLeft = 58;
-  const padRight = 18;
-  const graphW = Math.max(10, w - padLeft - padRight);
-  const graphH = Math.max(10, h - padBottom - padTop);
-  state.layout = { w, h, padLeft, padRight, padTop, padBottom, graphW, graphH };
-
-  // Draw horizontal grid & Y-axis labels
+  // Horizontal grid & Y-axis labels
   ctx.strokeStyle = grid;
   ctx.lineWidth = 1;
   ctx.fillStyle = axis;
@@ -5465,19 +5385,10 @@ function paintUsageGraph(canvas) {
     ctx.fillText(formatBytes(yVal), padLeft - 7, yPos);
   }
 
-  const stepX = series.length > 1 ? (graphW / (series.length - 1)) : 0;
-  const points = series.map((item, i) => ({
-    x: padLeft + (i * stepX),
-    y: padTop + graphH - ((item.value / maxUsage) * graphH),
-  }));
-  state.points = points;
-
-  // Clamp active/pinned indices in case series shrank
   if (state.activeIndex >= points.length) state.activeIndex = points.length - 1;
   if (state.pinnedIndex >= points.length) state.pinnedIndex = -1;
 
-  const traceSmoothCurve = () => {
-    ctx.moveTo(points[0].x, points[0].y);
+  const traceSmooth = () => {
     if (points.length === 2) {
       ctx.lineTo(points[1].x, points[1].y);
       return;
@@ -5498,28 +5409,13 @@ function paintUsageGraph(canvas) {
 
   // Gradient fill under smooth curve
   const gradient = ctx.createLinearGradient(0, padTop, 0, padTop + graphH);
-  gradient.addColorStop(0, 'rgba(74, 222, 128, 0.30)');
+  gradient.addColorStop(0, 'rgba(74, 222, 128, 0.28)');
   gradient.addColorStop(1, 'rgba(74, 222, 128, 0.0)');
 
   ctx.beginPath();
   ctx.moveTo(points[0].x, padTop + graphH);
   ctx.lineTo(points[0].x, points[0].y);
-  if (points.length === 2) {
-    ctx.lineTo(points[1].x, points[1].y);
-  } else {
-    const baseBottom = padTop + graphH;
-    for (let i = 0; i < points.length - 1; i++) {
-      const p0 = points[Math.max(0, i - 1)];
-      const p1 = points[i];
-      const p2 = points[i + 1];
-      const p3 = points[Math.min(points.length - 1, i + 2)];
-      const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = Math.max(padTop, Math.min(baseBottom, p1.y + (p2.y - p0.y) / 6));
-      const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = Math.max(padTop, Math.min(baseBottom, p2.y - (p3.y - p1.y) / 6));
-      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
-    }
-  }
+  traceSmooth();
   ctx.lineTo(points[points.length - 1].x, padTop + graphH);
   ctx.closePath();
   ctx.fillStyle = gradient;
@@ -5527,7 +5423,8 @@ function paintUsageGraph(canvas) {
 
   // Stroke the smooth curve
   ctx.beginPath();
-  traceSmoothCurve();
+  ctx.moveTo(points[0].x, points[0].y);
+  traceSmooth();
   ctx.strokeStyle = lineColor;
   ctx.lineWidth = 2;
   ctx.lineJoin = 'round';
@@ -5536,52 +5433,46 @@ function paintUsageGraph(canvas) {
 
   const activeIdx = state.activeIndex;
 
-  // Active scrub vertical highlight band + luminous dashed crosshair
+  // Vertical dashed scrub guide on walked point
   if (activeIdx >= 0 && activeIdx < points.length) {
     const ap = points[activeIdx];
-    const bandW = Math.max(10, Math.min(28, stepX * 0.55 || 18));
-    const bandGrad = ctx.createLinearGradient(0, padTop, 0, padTop + graphH);
-    bandGrad.addColorStop(0, 'rgba(74, 222, 128, 0.08)');
-    bandGrad.addColorStop(1, 'rgba(74, 222, 128, 0.01)');
-    ctx.fillStyle = bandGrad;
-    ctx.fillRect(Math.max(padLeft, ap.x - bandW / 2), padTop, bandW, graphH);
-
     ctx.save();
     ctx.beginPath();
     ctx.setLineDash([3, 3]);
     ctx.moveTo(ap.x, padTop);
     ctx.lineTo(ap.x, padTop + graphH);
-    ctx.strokeStyle = crosshairColor;
+    ctx.strokeStyle = crosshair;
     ctx.lineWidth = 1.2;
     ctx.stroke();
     ctx.restore();
   }
 
-  // Draw data dots and X-axis labels
-  ctx.textAlign = 'center';
+  // Data dots and non-overlapping X-axis date labels
   ctx.textBaseline = 'top';
-  const minLabelGap = state.mode === 'hourly' ? 68 : 44;
+  const minLabelGap = state.mode === 'hourly' ? 64 : 46;
   const labelStride = stepX > 0 ? Math.max(1, Math.ceil(minLabelGap / stepX)) : 1;
+  const lastX = points[points.length - 1].x;
+  let lastLabelX = -Infinity;
 
-  points.forEach((p, i) => {
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
     const isActive = i === activeIdx;
     if (isActive) {
-      // Glowing outer halo ring
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 9, 0, 2 * Math.PI);
-      ctx.fillStyle = 'rgba(74, 222, 128, 0.24)';
+      ctx.arc(p.x, p.y, 8, 0, 2 * Math.PI);
+      ctx.fillStyle = 'rgba(74, 222, 128, 0.22)';
       ctx.fill();
 
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 4.5, 0, 2 * Math.PI);
+      ctx.arc(p.x, p.y, 4, 0, 2 * Math.PI);
       ctx.fillStyle = '#4ade80';
       ctx.fill();
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       ctx.strokeStyle = '#ffffff';
       ctx.stroke();
     } else if (points.length <= 24 || i === 0 || i === points.length - 1 || series[i].value > 0) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 2.8, 0, 2 * Math.PI);
+      ctx.arc(p.x, p.y, 2.5, 0, 2 * Math.PI);
       ctx.fillStyle = dotFill;
       ctx.fill();
       ctx.lineWidth = 1.5;
@@ -5589,46 +5480,32 @@ function paintUsageGraph(canvas) {
       ctx.stroke();
     }
 
-    if (i % labelStride === 0 || i === points.length - 1) {
+    const isLast = i === points.length - 1;
+    const isCandidate = i === 0 || isLast || (i % labelStride === 0 && (lastX - p.x) >= minLabelGap);
+    if (isCandidate && (isLast || (p.x - lastLabelX) >= minLabelGap)) {
+      ctx.textAlign = isLast ? 'right' : 'center';
       ctx.fillStyle = isActive ? '#4ade80' : axis;
       ctx.font = isActive ? '600 10px Inter, sans-serif' : '10px Inter, sans-serif';
       ctx.fillText(series[i].axisLabel, p.x, padTop + graphH + 7);
+      lastLabelX = p.x;
     }
-  });
+  }
 
-  // Update floating tooltip & top live readout
+  // Crisp single-row floating tooltip using GPU translate3d
   if (activeIdx >= 0 && activeIdx < series.length) {
     const item = series[activeIdx];
     const ap = points[activeIdx];
-    const pct = totalPeriod > 0 ? Math.round((item.value / totalPeriod) * 100) : 0;
-    const shareText = t('stats.share_of_total', null, { pct });
-    const subLine = item.peakHour ? `${item.peakHour} · ${shareText}` : shareText;
-
-    chrome.readout.classList.add('is-active');
-    chrome.readout.innerHTML = `<span class="usage-graph-readout-dot"></span><span>${escapeHtml(item.fullLabel)}</span><span style="opacity:0.5;">·</span><span style="color:var(--success);">${escapeHtml(formatBytes(item.value))}</span>`;
-
-    chrome.tooltip.innerHTML = `
-      <div class="ug-tip-date">${escapeHtml(item.fullLabel)}</div>
-      <div class="ug-tip-val"><span class="usage-graph-readout-dot"></span><span>${escapeHtml(formatBytes(item.value))}</span></div>
-      <div class="ug-tip-sub">${escapeHtml(subLine)}</div>
-    `;
+    chrome.tooltip.innerHTML = `<div class="ug-tip-row"><span class="ug-tip-dot"></span><span class="ug-tip-date">${escapeHtml(item.fullLabel)}</span><span class="ug-tip-val">${escapeHtml(formatBytes(item.value))}</span></div>`;
     chrome.tooltip.classList.add('visible');
 
-    // Clamp tooltip cleanly inside stage bounds
-    const tipW = chrome.tooltip.offsetWidth || 130;
-    const tipH = chrome.tooltip.offsetHeight || 54;
-    let left = ap.x - tipW / 2;
-    left = Math.max(6, Math.min(w - tipW - 6, left));
-    let top = ap.y - tipH - 12;
-    if (top < 4) {
-      top = Math.min(h - tipH - 4, ap.y + 14);
-    }
-    chrome.tooltip.style.left = `${Math.round(left)}px`;
-    chrome.tooltip.style.top = `${Math.round(top)}px`;
+    const tipW = chrome.tooltip.offsetWidth || 120;
+    const tipH = chrome.tooltip.offsetHeight || 28;
+    const left = Math.round(Math.max(6, Math.min(w - tipW - 6, ap.x - tipW / 2)));
+    let top = Math.round(ap.y - tipH - 10);
+    if (top < 4) top = Math.round(Math.min(h - tipH - 4, ap.y + 12));
+    chrome.tooltip.style.transform = `translate3d(${left}px, ${top}px, 0)`;
   } else {
     chrome.tooltip.classList.remove('visible');
-    chrome.readout.classList.remove('is-active');
-    chrome.readout.textContent = t('stats.scrub_hint');
   }
 }
 
@@ -5637,7 +5514,7 @@ function resetUsageGraphInteraction(canvas) {
   canvas._ugState.activeIndex = -1;
   canvas._ugState.pinnedIndex = -1;
   canvas._ugState.isDragging = false;
-  canvas._ugState.pointerX = null;
+  canvas._ugState.dataDirty = true;
   if (canvas._ugChrome) {
     canvas._ugChrome.tooltip.classList.remove('visible');
     canvas._ugChrome.stage.classList.remove('is-dragging');
@@ -5650,6 +5527,7 @@ function renderDailyUsageGraph(canvas, dailyUsage, hourlyUsage = {}) {
   if (!chrome || !canvas._ugState) return;
   canvas._ugState.dailyUsage = dailyUsage || {};
   canvas._ugState.hourlyUsage = hourlyUsage || {};
+  canvas._ugState.dataDirty = true;
   paintUsageGraph(canvas);
 }
 

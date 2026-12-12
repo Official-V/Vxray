@@ -2515,7 +2515,7 @@ pub fn generate_mass_test_config(links: Vec<String>, start_port: u16) -> Value {
         "log": {"level": "fatal"},
         "dns": {
             "servers": [
-                {"tag": "dns_local", "address": "local", "detour": "direct"}
+                {"tag": "dns_local", "address": "8.8.8.8", "detour": "direct"}
             ]
         },
         "inbounds": inbounds,

@@ -352,13 +352,50 @@ pub fn parse_vless(link: &str) -> Option<Value> {
 
     let security = params.get("security").map(|s| s.as_str()).unwrap_or("");
     if security == "tls" {
+        let pin_sha = params
+            .get("pcs")
+            .or_else(|| params.get("pinSHA256"))
+            .or_else(|| params.get("pinsha256"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let verify_by_name = params
+            .get("vcn")
+            .or_else(|| params.get("verifyPeerCertByName"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let explicit_insecure = params
+            .get("allowInsecure")
+            .or_else(|| params.get("insecure"))
+            .or_else(|| params.get("allow_insecure"))
+            .map(|s| s.trim().to_ascii_lowercase());
+        // Match V2RayN default and our Trojan/VMess/Hy2/TUIC parsers: allow mismatched CDN/relay
+        // certificates unless the link explicitly sets allowInsecure=0 or pins a SHA-256 cert.
+        let insecure = if pin_sha.is_some() {
+            false
+        } else {
+            match explicit_insecure.as_deref() {
+                Some("0") | Some("false") => false,
+                Some("1") | Some("true") => true,
+                _ => true,
+            }
+        };
+
         let mut tls = json!({
             "enabled": true,
-            "server_name": params.get("sni").unwrap_or(&host.to_string()),
-            "insecure": params.get("allowInsecure").unwrap_or(&"0".to_string()) == "1",
+            "server_name": params.get("sni").filter(|s| !s.is_empty()).unwrap_or(&host.to_string()),
+            "insecure": insecure,
         });
+        if let Some(pin) = pin_sha {
+            tls["pinned_cert_sha256"] = json!(pin);
+        }
+        if let Some(vcn) = verify_by_name {
+            tls["verify_peer_cert_by_name"] = json!(vcn);
+        }
         if let Some(alpn) = params.get("alpn") {
-            tls["alpn"] = json!(alpn.split(',').collect::<Vec<_>>());
+            let alpns: Vec<&str> = alpn.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            if !alpns.is_empty() {
+                tls["alpn"] = json!(alpns);
+            }
         } else {
             let transport = params.get("type").map(|s| s.as_str()).unwrap_or("tcp");
             if transport == "ws" {
@@ -377,14 +414,25 @@ pub fn parse_vless(link: &str) -> Option<Value> {
         }
         out["tls"] = tls;
     } else if security == "reality" {
+        let mut reality = json!({
+            "enabled": true,
+            "public_key": params.get("pbk").unwrap_or(&"".to_string()),
+            "short_id": params.get("sid").unwrap_or(&"".to_string())
+        });
+        if let Some(spx) = params.get("spx") {
+            if !spx.is_empty() {
+                reality["spider_x"] = json!(spx);
+            }
+        }
+        if let Some(pqv) = params.get("pqv") {
+            if !pqv.is_empty() {
+                reality["mldsa65_verify"] = json!(pqv);
+            }
+        }
         let mut tls = json!({
             "enabled": true,
-            "server_name": params.get("sni").unwrap_or(&host.to_string()),
-            "reality": {
-                "enabled": true,
-                "public_key": params.get("pbk").unwrap_or(&"".to_string()),
-                "short_id": params.get("sid").unwrap_or(&"".to_string())
-            }
+            "server_name": params.get("sni").filter(|s| !s.is_empty()).unwrap_or(&host.to_string()),
+            "reality": reality
         });
         let fp = params.get("fp").map(|s| s.as_str()).unwrap_or("chrome");
         if !fp.is_empty() {
@@ -394,7 +442,10 @@ pub fn parse_vless(link: &str) -> Option<Value> {
             });
         }
         if let Some(alpn) = params.get("alpn") {
-            tls["alpn"] = json!(alpn.split(',').collect::<Vec<_>>());
+            let alpns: Vec<&str> = alpn.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            if !alpns.is_empty() {
+                tls["alpn"] = json!(alpns);
+            }
         } else {
             let transport = params.get("type").map(|s| s.as_str()).unwrap_or("tcp");
             if transport == "ws" {
@@ -439,6 +490,13 @@ pub fn parse_vless(link: &str) -> Option<Value> {
             if let Some(mode) = params.get("mode") {
                 if !mode.is_empty() {
                     xhttp["mode"] = json!(mode);
+                }
+            }
+            if let Some(extra_raw) = params.get("extra") {
+                if !extra_raw.is_empty() {
+                    if let Ok(extra_json) = serde_json::from_str::<Value>(extra_raw) {
+                        xhttp["extra"] = extra_json;
+                    }
                 }
             }
             out["transport"] = xhttp;
@@ -640,13 +698,47 @@ pub fn parse_trojan(link: &str) -> Option<Value> {
 
     let security = params.get("security").map(|s| s.as_str()).unwrap_or("tls");
     if security == "tls" {
+        let pin_sha = params
+            .get("pcs")
+            .or_else(|| params.get("pinSHA256"))
+            .or_else(|| params.get("pinsha256"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let verify_by_name = params
+            .get("vcn")
+            .or_else(|| params.get("verifyPeerCertByName"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let explicit_insecure = params
+            .get("allowInsecure")
+            .or_else(|| params.get("insecure"))
+            .or_else(|| params.get("allow_insecure"))
+            .map(|s| s.trim().to_ascii_lowercase());
+        let insecure = if pin_sha.is_some() {
+            false
+        } else {
+            match explicit_insecure.as_deref() {
+                Some("0") | Some("false") => false,
+                _ => true,
+            }
+        };
+
         let mut tls = json!({
             "enabled": true,
-            "server_name": params.get("sni").unwrap_or(&host.to_string()),
-            "insecure": true
+            "server_name": params.get("sni").filter(|s| !s.is_empty()).unwrap_or(&host.to_string()),
+            "insecure": insecure
         });
+        if let Some(pin) = pin_sha {
+            tls["pinned_cert_sha256"] = json!(pin);
+        }
+        if let Some(vcn) = verify_by_name {
+            tls["verify_peer_cert_by_name"] = json!(vcn);
+        }
         if let Some(alpn) = params.get("alpn") {
-            tls["alpn"] = json!(alpn.split(',').collect::<Vec<_>>());
+            let alpns: Vec<&str> = alpn.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            if !alpns.is_empty() {
+                tls["alpn"] = json!(alpns);
+            }
         } else {
             let transport = params.get("type").map(|s| s.as_str()).unwrap_or("tcp");
             if transport == "ws" {
@@ -728,6 +820,13 @@ pub fn parse_trojan(link: &str) -> Option<Value> {
                     xhttp["mode"] = json!(mode);
                 }
             }
+            if let Some(extra_raw) = params.get("extra") {
+                if !extra_raw.is_empty() {
+                    if let Ok(extra_json) = serde_json::from_str::<Value>(extra_raw) {
+                        xhttp["extra"] = extra_json;
+                    }
+                }
+            }
             out["transport"] = xhttp;
         }
         "h2" | "http" => {
@@ -807,8 +906,10 @@ pub fn parse_tuic(link: &str) -> Option<Value> {
 
 pub fn clean_singbox_proxy(mut proxy: Value) -> Value {
     let mut remove_transport = false;
+    let mut transport_type = String::new();
     if let Some(transport) = proxy.get_mut("transport").and_then(|t| t.as_object_mut()) {
         let t_type = transport.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        transport_type = t_type.clone();
         if t_type == "tcp" {
             // Plain TCP or TCP+http header: remove entirely for Sing-box
             remove_transport = true;
@@ -817,36 +918,91 @@ pub fn clean_singbox_proxy(mut proxy: Value) -> Value {
                 let path_str = path_val.to_string();
                 let mut real_path = path_str.clone();
                 let mut ed_val: Option<u32> = None;
-                
-                if let Some(idx) = path_str.find("?ed=") {
-                    real_path = path_str[..idx].to_string();
-                    let ed_str = &path_str[idx + 4..];
-                    if let Ok(ed) = ed_str.split('&').next().unwrap_or("").parse::<u32>() {
-                        ed_val = Some(ed);
+                let mut eh_val: Option<String> = None;
+
+                if let Some(q_idx) = path_str.find('?') {
+                    let base = &path_str[..q_idx];
+                    let query = &path_str[q_idx + 1..];
+                    let mut kept_pairs: Vec<&str> = Vec::new();
+                    for pair in query.split('&') {
+                        if pair.is_empty() {
+                            continue;
+                        }
+                        if let Some(v) = pair.strip_prefix("ed=") {
+                            if let Ok(ed) = v.parse::<u32>() {
+                                ed_val = Some(ed);
+                                continue;
+                            }
+                        }
+                        if let Some(v) = pair.strip_prefix("eh=") {
+                            let decoded = percent_encoding::percent_decode_str(v).decode_utf8_lossy().to_string();
+                            if !decoded.is_empty() {
+                                eh_val = Some(decoded);
+                                continue;
+                            }
+                        }
+                        kept_pairs.push(pair);
                     }
-                } else if let Some(idx) = path_str.find("&ed=") {
-                    real_path = path_str[..idx].to_string();
-                    let ed_str = &path_str[idx + 4..];
-                    if let Ok(ed) = ed_str.split('&').next().unwrap_or("").parse::<u32>() {
-                        ed_val = Some(ed);
-                    }
+                    let normalized_base = if base.is_empty() {
+                        "/".to_string()
+                    } else if base.starts_with('/') {
+                        base.to_string()
+                    } else {
+                        format!("/{}", base)
+                    };
+                    real_path = if kept_pairs.is_empty() {
+                        normalized_base
+                    } else {
+                        format!("{}?{}", normalized_base, kept_pairs.join("&"))
+                    };
+                } else if real_path.is_empty() {
+                    real_path = "/".to_string();
+                } else if !real_path.starts_with('/') {
+                    real_path = format!("/{}", real_path);
                 }
-                
-                if ed_val.is_some() {
-                    if real_path.is_empty() {
-                        real_path = "/".to_string();
+
+                transport.insert("path".to_string(), json!(real_path));
+                if let Some(ed) = ed_val {
+                    if ed > 0 && t_type == "ws" {
+                        transport.insert("max_early_data".to_string(), json!(ed));
+                        transport.insert(
+                            "early_data_header_name".to_string(),
+                            json!(eh_val.unwrap_or_else(|| "Sec-WebSocket-Protocol".to_string())),
+                        );
                     }
-                    transport.insert("path".to_string(), json!(real_path));
                 }
             }
         } else if t_type == "xhttp" {
-            // Remove 'mode' field — it's Xray-only and not valid in Sing-box's xhttp transport
+            // Remove Xray-only xhttp fields unsupported by Sing-box
             transport.remove("mode");
+            transport.remove("extra");
         }
     }
     if remove_transport {
         proxy.as_object_mut().unwrap().remove("transport");
     }
+
+    // Strip Xray-only TLS fields and ensure WebSocket / HTTPUpgrade never negotiates pure h2 ALPN
+    // (HTTP/1.1 Upgrade breaks over an h2-negotiated TLS stream in Sing-box -> HTTP 502 / EOF).
+    if let Some(tls) = proxy.get_mut("tls").and_then(|t| t.as_object_mut()) {
+        tls.remove("pinned_cert_sha256");
+        tls.remove("verify_peer_cert_by_name");
+        if let Some(reality) = tls.get_mut("reality").and_then(|r| r.as_object_mut()) {
+            reality.remove("spider_x");
+            reality.remove("mldsa65_verify");
+        }
+        if transport_type == "ws" || transport_type == "httpupgrade" {
+            let needs_http11 = tls
+                .get("alpn")
+                .and_then(|a| a.as_array())
+                .map(|arr| !arr.iter().any(|v| v.as_str() == Some("http/1.1")))
+                .unwrap_or(false);
+            if needs_http11 {
+                tls.insert("alpn".to_string(), json!(["http/1.1"]));
+            }
+        }
+    }
+
     // Remove the encryption field since it's Xray-only and Sing-box rejects it
     if let Some(obj) = proxy.as_object_mut() {
         obj.remove("encryption");
@@ -1860,6 +2016,22 @@ pub fn link_transport_requires_xray(proxy: &Value) -> bool {
             return true;
         }
     }
+    // 3. Xray-only TLS certificate pinning / verifyPeerCertByName (pcs / pinSHA256 / vcn)
+    if let Some(tls) = proxy.get("tls") {
+        let has_pin = tls
+            .get("pinned_cert_sha256")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        let has_vcn = tls
+            .get("verify_peer_cert_by_name")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        if has_pin || has_vcn {
+            return true;
+        }
+    }
     false
 }
 
@@ -2622,8 +2794,17 @@ pub fn generate_xray_config(
             if ws_host.is_array() {
                 ws_host = ws_host[0].clone();
             }
+            let raw_path = transport.get("path").and_then(|p| p.as_str()).unwrap_or("/");
+            let ws_path = if raw_path.is_empty() {
+                "/".to_string()
+            } else if raw_path.starts_with('/') {
+                raw_path.to_string()
+            } else {
+                format!("/{}", raw_path)
+            };
             stream_settings["wsSettings"] = json!({
-                "path": transport.get("path").unwrap_or(&json!("/")),
+                "path": ws_path,
+                "host": ws_host,
                 "headers": {
                     "Host": ws_host
                 }
@@ -2650,11 +2831,17 @@ pub fn generate_xray_config(
             let mode = transport.get("mode")
                 .and_then(|m| m.as_str())
                 .unwrap_or("auto");
-            stream_settings["xhttpSettings"] = json!({
+            let mut xh = json!({
                 "mode": mode,
                 "host": t_host,
                 "path": transport.get("path").unwrap_or(&json!("/"))
             });
+            if let Some(extra) = transport.get("extra") {
+                if !extra.is_null() {
+                    xh["extra"] = extra.clone();
+                }
+            }
+            stream_settings["xhttpSettings"] = xh;
         } else if xray_net == "h2" {
             let mut h2_host = transport.get("host").unwrap_or(&json!([host])).clone();
             if !h2_host.is_array() {
@@ -2671,16 +2858,21 @@ pub fn generate_xray_config(
         if tls.get("reality").is_some() {
             let reality = tls.get("reality").unwrap();
             stream_settings["security"] = json!("reality");
-            stream_settings["realitySettings"] = json!({
+            let mut rs = json!({
                 "serverName": tls.get("server_name").unwrap_or(&json!(host)),
                 "publicKey": reality.get("public_key").unwrap_or(&json!("")),
                 "shortId": reality.get("short_id").unwrap_or(&json!("")),
-                "spiderX": "/",
+                "spiderX": reality.get("spider_x").unwrap_or(&json!("/")),
             });
-            if let Some(utls) = tls.get("utls") {
-                stream_settings["realitySettings"]["fingerprint"] =
-                    utls.get("fingerprint").unwrap_or(&json!("chrome")).clone();
+            if let Some(pqv) = reality.get("mldsa65_verify") {
+                if !pqv.as_str().unwrap_or("").is_empty() {
+                    rs["mldsa65Verify"] = pqv.clone();
+                }
             }
+            if let Some(utls) = tls.get("utls") {
+                rs["fingerprint"] = utls.get("fingerprint").unwrap_or(&json!("chrome")).clone();
+            }
+            stream_settings["realitySettings"] = rs;
         } else if tls
             .get("enabled")
             .and_then(|b| b.as_bool())
@@ -2690,12 +2882,33 @@ pub fn generate_xray_config(
             let mut tls_settings = json!({
                 "serverName": tls.get("server_name").unwrap_or(&json!(host))
             });
+            let is_ws_net = stream_settings.get("network").and_then(|n| n.as_str()) == Some("ws")
+                || stream_settings.get("network").and_then(|n| n.as_str()) == Some("httpupgrade");
             if let Some(alpn) = tls.get("alpn") {
-                tls_settings["alpn"] = alpn.clone();
+                if is_ws_net
+                    && alpn
+                        .as_array()
+                        .map(|arr| !arr.iter().any(|v| v.as_str() == Some("http/1.1")))
+                        .unwrap_or(false)
+                {
+                    tls_settings["alpn"] = json!(["http/1.1"]);
+                } else {
+                    tls_settings["alpn"] = alpn.clone();
+                }
             }
             if let Some(utls) = tls.get("utls") {
                 tls_settings["fingerprint"] =
                     utls.get("fingerprint").unwrap_or(&json!("chrome")).clone();
+            }
+            if let Some(pin) = tls.get("pinned_cert_sha256").and_then(|v| v.as_str()) {
+                if !pin.is_empty() {
+                    tls_settings["pinnedPeerCertSha256"] = json!(pin);
+                }
+            }
+            if let Some(vcn) = tls.get("verify_peer_cert_by_name").and_then(|v| v.as_str()) {
+                if !vcn.is_empty() {
+                    tls_settings["verifyPeerCertByName"] = json!(vcn);
+                }
             }
             stream_settings["tlsSettings"] = tls_settings;
         }
@@ -2921,5 +3134,32 @@ mod tests {
             93, 184, 216, 34,
         ]);
         assert_eq!(parse_dns_a_response(&resp, 0x1234), Some("93.184.216.34".to_string()));
+    }
+
+    #[test]
+    fn vless_ws_h2_ed_and_xhttp_pcs_normalize_cleanly() {
+        let ws_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&headerType=none&path=%3Fed%3D2048&host=mindilie.mastermarly.ir&sni=mindilie.mastermarly.ir&fp=chrome&alpn=h2#NL";
+        let parsed_ws = parse_link(ws_link).expect("ws link parses");
+        assert!(!link_transport_requires_xray(&parsed_ws));
+        let sb_ws = clean_singbox_proxy(parsed_ws);
+        assert_eq!(sb_ws["tls"]["insecure"], true);
+        assert_eq!(sb_ws["tls"]["alpn"], json!(["http/1.1"]));
+        assert_eq!(sb_ws["transport"]["path"], "/");
+        assert_eq!(sb_ws["transport"]["max_early_data"], 2048);
+        assert_eq!(sb_ws["transport"]["early_data_header_name"], "Sec-WebSocket-Protocol");
+
+        let xhttp_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@NVM.kakeroo.ir:443?encryption=none&security=tls&type=xhttp&headerType=none&host=qixqoren.global.ssl.fastly.net&mode=auto&sni=office.net&fp=chrome&pcs=CD6E838B9BFE31CAB8B3D5C858B0D6223FE84ECE236C1FDB281BE93C302E1E6E&pinSHA256=CD6E838B9BFE31CAB8B3D5C858B0D6223FE84ECE236C1FDB281BE93C302E1E6E&alpn=h2#Haarlem";
+        let parsed_xh = parse_link(xhttp_link).expect("xhttp link parses");
+        assert!(link_transport_requires_xray(&parsed_xh));
+        let (xray_cfg, _) = generate_xray_config(xhttp_link, 31000, None, false).expect("xray config");
+        let tls_settings = &xray_cfg["outbounds"][0]["streamSettings"]["tlsSettings"];
+        assert_eq!(
+            tls_settings["pinnedPeerCertSha256"],
+            "CD6E838B9BFE31CAB8B3D5C858B0D6223FE84ECE236C1FDB281BE93C302E1E6E"
+        );
+        assert!(tls_settings.get("allowInsecure").is_none());
+        // Ensure sing-box cleaner strips Xray-only TLS pinning fields safely
+        let cleaned_xh = clean_singbox_proxy(parsed_xh);
+        assert!(cleaned_xh["tls"].get("pinned_cert_sha256").is_none());
     }
 }

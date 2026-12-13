@@ -1495,19 +1495,27 @@ pub async fn test_all_latency(
     }
 
     let config = crate::core::config::generate_mass_test_config(sb_links.clone(), 25000);
-    if !sb_links.is_empty() {
+    let first_sb_port = config
+        .get("inbounds")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|ib| ib.get("listen_port"))
+        .and_then(|p| p.as_u64())
+        .map(|p| p as u16);
+
+    if first_sb_port.is_some() {
         let mut c = core.lock().unwrap();
         if let Err(_e) = c.start_test_core(config) {
             // Ignore failure, just continue with empty
         }
     }
 
-    if !sb_links.is_empty() {
+    if let Some(wait_port) = first_sb_port {
         for _ in 0..30 {
             if CANCEL_TESTS.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
-            if std::net::TcpStream::connect(("127.0.0.1", 25000)).is_ok() {
+            if std::net::TcpStream::connect(("127.0.0.1", wait_port)).is_ok() {
                 break;
             }
             tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -1688,8 +1696,8 @@ async fn real_delay_ping(port: u16, reuse: bool) -> i64 {
             Err(_) => return -1,
         };
         match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(3))
-            .connect_timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(5))
+            .connect_timeout(std::time::Duration::from_secs(4))
             .proxy(proxy)
             .build()
         {
@@ -1702,22 +1710,34 @@ async fn real_delay_ping(port: u16, reuse: bool) -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    let url = format!("https://cp.cloudflare.com/generate_204?nocache={}", ts);
+    // Live connected ping keeps cp.cloudflare.com (whitelisted in proxy_only_mode);
+    // standalone server latency tests use HTTP gstatic generate_204 (same endpoint as V2RayN/Clash,
+    // avoiding a redundant nested TLS handshake inside the already-encrypted proxy tunnel).
+    let url = if reuse {
+        format!("https://cp.cloudflare.com/generate_204?nocache={}", ts)
+    } else {
+        format!("http://www.gstatic.com/generate_204?nocache={}", ts)
+    };
 
     let mut attempts = if reuse { 1 } else { 2 };
     let mut one_time = Vec::new();
 
     for i in 0..2 {
         let start = tokio::time::Instant::now();
-        if let Ok(res) = client.get(&url).send().await {
+        let req_res = client.get(&url).send().await;
+        let elapsed = start.elapsed().as_millis() as i64;
+        if let Ok(res) = req_res {
             if res.status().is_success()
                 || res.status().as_u16() == 204
                 || res.status().as_u16() == 200
             {
-                one_time.push(start.elapsed().as_millis() as i64);
+                one_time.push(elapsed.max(1));
             }
+        } else if !reuse && i == 0 && elapsed >= 4200 {
+            // Hard timeout on first attempt — don't waste another 5s retrying a dead server
+            break;
         }
-        
+
         if reuse && attempts == 1 && !one_time.is_empty() {
             if one_time[0] < 600 {
                 break;
@@ -1725,9 +1745,9 @@ async fn real_delay_ping(port: u16, reuse: bool) -> i64 {
                 attempts = 2; // Cold start detected, try again to get a real ping
             }
         }
-        
+
         if i < attempts - 1 {
-            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(tokio::time::Duration::from_millis(120)).await;
         } else {
             break;
         }

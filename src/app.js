@@ -2168,9 +2168,9 @@ async function testAllLatency() {
         if (shouldStopTesting) { updateLatencyUi(link, ''); return; }
         const parsed = typeof result === 'string' ? JSON.parse(result) : result;
         const latency = parsed.latency !== undefined ? parsed.latency : parsed;
-        updateLatencyUi(link, latency);
+        updateLatencyUi(link, (typeof latency === 'number' && latency > 0) ? latency : -1);
       } catch (e) {
-        if (!shouldStopTesting) updateLatencyUi(link, 'Error');
+        if (!shouldStopTesting) updateLatencyUi(link, -1);
       }
     }
   }
@@ -2225,9 +2225,9 @@ async function pingSingleItem(link) {
     const result = await invoke('test_single_latency', { link });
     const parsed = typeof result === 'string' ? JSON.parse(result) : result;
     const latency = parsed.latency !== undefined ? parsed.latency : parsed;
-    updateLatencyUi(link, latency);
+    updateLatencyUi(link, (typeof latency === 'number' && latency > 0) ? latency : -1);
   } catch (e) {
-    updateLatencyUi(link, 'Error');
+    updateLatencyUi(link, -1);
   }
 }
 
@@ -2257,16 +2257,22 @@ function updateLatencyDisplay(el, latency, opts = {}) {
   }
 
   let colorCls = 'red';
-  let text = String(latency);
+  let text = '-1 ms';
   if (typeof latency === 'number') {
-    text = `${latency} ms`;
-    if (latency < 0) {
+    if (latency <= 0) {
+      text = '-1 ms';
       colorCls = 'red';
     } else if (latency < 500) {
+      text = `${latency} ms`;
       colorCls = 'green';
     } else {
+      text = `${latency} ms`;
       colorCls = 'yellow';
     }
+  } else {
+    const raw = String(latency).trim();
+    text = raw.toLowerCase() === 'error' ? '-1 ms' : raw;
+    colorCls = 'red';
   }
 
   el.textContent = text;
@@ -2479,7 +2485,7 @@ async function pingGroup(groupKey) {
     if (!shouldStopTesting) {
       links.forEach(link => {
         answered.add(link);
-        updateLatencyUi(link, 'Error');
+        updateLatencyUi(link, -1);
       });
     }
   }

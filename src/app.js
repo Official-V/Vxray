@@ -720,7 +720,7 @@ async function refreshServerList() {
           hoverPingBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>';
           groupPingActive = false;
           
-          const gEl = document.querySelector(`.sub-group[data-group-key="${groupKey}"]`);
+          const gEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
           if (gEl) {
             gEl.querySelectorAll('.server-latency').forEach(latEl => {
               if (isElementLoading(latEl) || latEl.textContent === '...' || latEl.textContent === 'Testing...') {
@@ -1413,7 +1413,7 @@ async function toggleConnection() {
   isConnectToLinkActive = true;
 
   if (connectedServerLink && connectedServerLink !== link) {
-      const oldItem = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+      const oldItem = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
       if (oldItem) oldItem.classList.remove('connected', 'processing', 'timeout');
     }
 
@@ -1432,7 +1432,7 @@ async function toggleConnection() {
   animateIpAndFlag('---.---.---.---', null);
   animateTextChange(document.getElementById('country-name'), t('status.checking'));
     
-    const item = document.querySelector(`.server-item[data-link="${link}"]`);
+    const item = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
   if (item) {
     item.classList.remove('connected', 'failed', 'timeout');
     item.classList.add('processing');
@@ -1461,7 +1461,7 @@ async function toggleConnection() {
             isRunning = false;
             isConnecting = false;
             isConnectToLinkActive = false;
-            const givingUpItem = document.querySelector(`.server-item[data-link="${link}"]`);
+            const givingUpItem = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
             if (givingUpItem) givingUpItem.classList.remove('processing');
             updateConnectBtnText();
             updateSmartDash('offline');
@@ -1496,7 +1496,7 @@ async function toggleConnection() {
             // connect is running, and the spinner has no owner left.
             isConnecting = false;
             updateConnectBtnText();
-            const abortedItem = document.querySelector(`.server-item[data-link="${link}"]`);
+            const abortedItem = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
             if (abortedItem) abortedItem.classList.remove('processing');
             return;
         }
@@ -1510,7 +1510,7 @@ async function toggleConnection() {
             isTunRouted = true;
             updateSmartDash('connected');
             
-            const connectedItem = document.querySelector(`.server-item[data-link="${link}"]`);
+            const connectedItem = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
             if (connectedItem) {
               connectedItem.classList.remove('processing', 'failed', 'timeout');
               connectedItem.classList.add('connected');
@@ -1520,7 +1520,7 @@ async function toggleConnection() {
             isConnecting = true;
             isTunRouted = false;
             updateSmartDash('processing');
-            const connectedItem = document.querySelector(`.server-item[data-link="${link}"]`);
+            const connectedItem = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
             if (connectedItem) {
               connectedItem.classList.remove('connected', 'failed', 'timeout');
               connectedItem.classList.add('processing');
@@ -1538,7 +1538,7 @@ async function toggleConnection() {
     } else {
       log(t('log.failed_prefix', null, {err: result}));
       forceShowLogs();
-      const item = document.querySelector(`.server-item[data-link="${link}"]`);
+      const item = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
       if (item) {
         item.classList.remove('processing', 'connected');
       }
@@ -1551,7 +1551,7 @@ async function toggleConnection() {
     }
     log(t('log.error_prefix', null, {err: e}));
     forceShowLogs();
-    const item = document.querySelector(`.server-item[data-link="${link}"]`);
+    const item = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
     if (item) {
       item.classList.remove('processing', 'connected');
     }
@@ -1665,7 +1665,7 @@ function errorTag(e) {
 // session one line after telling the user it still works. Settle the UI into the state the
 // machine is actually in -- proxy mode, TUN switch off -- and leave the session alone.
 async function tunFellBackToProxy(link, e) {
-  const connectedItem = document.querySelector(`.server-item[data-link="${link}"]`);
+  const connectedItem = document.querySelector(`.server-item[data-link="${CSS.escape(link)}"]`);
   if (connectedItem) connectedItem.classList.remove('processing');
   isRunning = true;
   isConnecting = false;
@@ -1697,7 +1697,7 @@ async function disconnect() {
   if (trafficController) trafficController.abort();
   
   if (connectedServerLink) {
-    const item = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+    const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
     if (item) {
       item.classList.remove('connected', 'processing', 'timeout');
     }
@@ -1814,7 +1814,7 @@ async function checkIp(useProxy) {
           updateSmartDash('timeout');
           
           if (connectedServerLink) {
-            const item = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+            const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
             if (item) {
               item.classList.remove('processing', 'connected');
               item.classList.add('timeout');
@@ -1844,7 +1844,7 @@ async function checkIp(useProxy) {
           updateSmartDash('timeout');
           
           if (connectedServerLink) {
-            const item = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+            const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
             if (item) {
               item.classList.remove('processing', 'connected');
               item.classList.add('timeout');
@@ -1907,7 +1907,7 @@ async function checkIp(useProxy) {
         updateSmartDash('timeout');
         
         if (connectedServerLink) {
-          const item = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+          const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
           if (item) {
             item.classList.remove('processing', 'connected');
             item.classList.add('timeout');
@@ -1966,7 +1966,7 @@ function updateLivePingLabel(latency) {
       updateSmartDash('timeout');
       
       if (connectedServerLink) {
-        const item = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+        const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
         if (item) {
           item.classList.remove('processing');
           item.classList.remove('connected');
@@ -1990,7 +1990,7 @@ function updateLivePingLabel(latency) {
   const ms = typeof latency === 'number' ? latency : parseInt(latency);
   
   if (connectedServerLink && (!isConnecting || isTunRouted)) {
-    const item = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+    const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
     if (item) {
       item.classList.remove('processing');
       item.classList.remove('timeout');
@@ -2455,7 +2455,7 @@ async function pingGroup(groupKey) {
   shouldStopTesting = false;
   await invoke('start_latency_tests').catch(()=>{});
 
-  const groupEl = document.querySelector(`.sub-group[data-group-key="${groupKey}"]`);
+  const groupEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
   if (!groupEl) { testingActive = false; return; }
 
   // Expand if collapsed
@@ -2515,7 +2515,7 @@ async function tcpPingGroup(groupKey) {
   tcpTestingActive = true;
 
   try {
-    const groupEl = document.querySelector(`.sub-group[data-group-key="${groupKey}"]`);
+    const groupEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
     if (!groupEl) return;
 
     if (groupEl.classList.contains('collapsed')) {
@@ -2596,8 +2596,6 @@ async function clearData() {
 
   try {
     await invoke('clear_data');
-    selectedServerLink = null;
-    connectedServerLink = null;
     await refreshServerList();
     await refreshSubscriptions();
     await refreshRoutingRules();
@@ -2699,7 +2697,7 @@ async function handleTunToggle() {
     const modeStr = checked ? 'TUN' : 'System Proxy';
     log(t('log.switching_mode', null, {mode: modeStr}));
     
-    const activeItem = document.querySelector(`.server-item[data-link="${connectedServerLink}"]`);
+    const activeItem = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
     if (activeItem) {
       activeItem.classList.remove('connected', 'failed', 'timeout');
       activeItem.classList.add('processing');

@@ -65,7 +65,10 @@ pub fn delete_manual_server(
 ) {
     let mut s = settings.lock().unwrap();
     if let Some(manual) = s.settings.servers.get_mut("manual") {
-        manual.servers.retain(|v| v.as_str() != Some(&link));
+        manual.servers.retain(|v| {
+            v.get("link").and_then(|l| l.as_str()) != Some(link.as_str())
+                && v.as_str() != Some(link.as_str())
+        });
     }
     let _ = s.save();
 }
@@ -1382,6 +1385,7 @@ async fn do_single_ping(
     link: String,
     bin_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
+    force_xray: bool,
 ) -> i64 {
     if CANCEL_TESTS.load(std::sync::atomic::Ordering::SeqCst) {
         return -1;
@@ -1396,7 +1400,8 @@ async fn do_single_ping(
         PING_PORT.store(30000, std::sync::atomic::Ordering::SeqCst);
         port = 30000;
     }
-    let mut config = crate::core::config::generate_single_test_config(&link, port);
+    let mut config =
+        crate::core::config::generate_single_test_config_with_core(&link, port, force_xray);
     
     let sb_name = format!("sing-box{}", crate::core::manager::EXE_EXT);
     let xr_name = format!("xray{}", crate::core::manager::EXE_EXT);
@@ -1649,7 +1654,7 @@ pub async fn test_all_latency(
                 if CANCEL_TESTS.load(std::sync::atomic::Ordering::SeqCst) {
                     return (l, -1);
                 }
-                let latency = do_single_ping(l.clone(), bd, dd).await;
+                let latency = do_single_ping(l.clone(), bd, dd, force_xray).await;
                 (l, latency)
             });
             tasks.push(task);
@@ -1715,8 +1720,12 @@ pub async fn test_single_latency(
         let c = core.lock().unwrap();
         (c.bin_dir.clone(), c.data_dir.clone())
     };
+    let force_xray = {
+        let s = settings.lock().unwrap();
+        s.settings.core_choice == "xray"
+    };
 
-    let latency = do_single_ping(link.clone(), bin_dir, data_dir).await;
+    let latency = do_single_ping(link.clone(), bin_dir, data_dir, force_xray).await;
 
     if latency > 0 {
         let lat = latency as u64;

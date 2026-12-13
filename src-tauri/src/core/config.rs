@@ -663,24 +663,34 @@ pub fn parse_vmess(link: &str) -> Option<Value> {
     });
 
     let tls = v.get("tls").and_then(|v| v.as_str()).unwrap_or("");
+    let vmess_sni = v
+        .get("sni")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(host);
     if tls == "tls" {
-        let sni = v.get("sni").and_then(|v| v.as_str()).unwrap_or(host);
         out["tls"] = json!({
             "enabled": true,
-            "server_name": sni,
+            "server_name": vmess_sni,
             "insecure": true
         });
     }
 
+    let vmess_host_fallback = v
+        .get("host")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| v.get("sni").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or(host);
+
     let net = v.get("net").and_then(|v| v.as_str()).unwrap_or("tcp");
     match net {
         "ws" => {
-            let path = v.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-            let host_header = v.get("host").and_then(|v| v.as_str()).unwrap_or(host);
+            let path = v.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("/");
             out["transport"] = json!({
                 "type": "ws",
                 "path": path,
-                "headers": { "Host": host_header }
+                "headers": { "Host": vmess_host_fallback }
             });
         }
         "grpc" => {
@@ -691,21 +701,19 @@ pub fn parse_vmess(link: &str) -> Option<Value> {
             });
         }
         "httpupgrade" => {
-            let path = v.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-            let host_header = v.get("host").and_then(|v| v.as_str()).unwrap_or(host);
+            let path = v.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("/");
             out["transport"] = json!({
                 "type": "httpupgrade",
                 "path": path,
-                "host": host_header
+                "host": vmess_host_fallback
             });
         }
         "xhttp" | "splithttp" => {
-            let path = v.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-            let host_header = v.get("host").and_then(|v| v.as_str()).unwrap_or(host);
+            let path = v.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("/");
             let mut xhttp = json!({
                 "type": "xhttp",
                 "path": path,
-                "host": host_header
+                "host": vmess_host_fallback
             });
             if let Some(mode) = v.get("mode") {
                 if let Some(m_str) = mode.as_str() {
@@ -717,11 +725,10 @@ pub fn parse_vmess(link: &str) -> Option<Value> {
             out["transport"] = xhttp;
         }
         "h2" | "http" => {
-            let path = v.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-            let host_header = v.get("host").and_then(|v| v.as_str()).unwrap_or(host);
+            let path = v.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("/");
             out["transport"] = json!({
                 "type": "http",
-                "host": [host_header],
+                "host": [vmess_host_fallback],
                 "path": path
             });
         }
@@ -730,9 +737,8 @@ pub fn parse_vmess(link: &str) -> Option<Value> {
             let mut t = json!({ "type": "tcp" });
             if header_type == "http" {
                 t["header_type"] = json!("http");
-                let host_header = v.get("host").and_then(|v| v.as_str()).unwrap_or(host);
-                let path = v.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-                t["host"] = json!(vec![host_header]);
+                let path = v.get("path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("/");
+                t["host"] = json!(vec![vmess_host_fallback]);
                 t["path"] = json!(path);
             }
             out["transport"] = t;
@@ -746,33 +752,28 @@ pub fn parse_ss(link: &str) -> Option<Value> {
     let url = Url::parse(link).ok()?;
 
     let (method, password, host, port) = if let Some(host) = url.host_str() {
-        // format: ss://method:password@host:port
-        let raw_user = percent_encoding::percent_decode_str(url.username()).decode_utf8_lossy();
-        let decoded_user = decode_base64_content(&raw_user);
-        let mut parts = decoded_user.split(':');
-        let m = parts.next()?;
-        let p = parts.next()?;
-        (m.to_string(), p.to_string(), host.to_string(), url.port()?)
+        // SIP002 format: ss://base64(method:password)@host:port or plaintext ss://method:password@host:port
+        if let Some(raw_pass) = url.password() {
+            let m = percent_encoding::percent_decode_str(url.username()).decode_utf8_lossy().to_string();
+            let p = percent_encoding::percent_decode_str(raw_pass).decode_utf8_lossy().to_string();
+            (m, p, host.to_string(), url.port()?)
+        } else {
+            let raw_user = percent_encoding::percent_decode_str(url.username()).decode_utf8_lossy();
+            let decoded_user = decode_base64_content(&raw_user);
+            let (m, p) = decoded_user.split_once(':')?;
+            (m.to_string(), p.to_string(), host.to_string(), url.port()?)
+        }
     } else {
-        // format: ss://base64
+        // Legacy format: ss://base64(method:password@host:port)
         let b64 = link.strip_prefix("ss://")?.split('#').next()?;
         let decoded = decode_base64_content(b64);
-        // decoded format: method:password@host:port
-        let mut parts = decoded.split('@');
-        let auth = parts.next()?;
-        let addr = parts.next()?;
-
-        let mut auth_parts = auth.split(':');
-        let m = auth_parts.next()?;
-        let p = auth_parts.next()?;
-
-        let mut addr_parts = addr.split(':');
-        let h = addr_parts.next()?;
-        let port_str = addr_parts.next()?;
+        let (auth, addr) = decoded.rsplit_once('@')?;
+        let (m, p) = auth.split_once(':')?;
+        let (h, port_str) = addr.rsplit_once(':')?;
         (
             m.to_string(),
             p.to_string(),
-            h.to_string(),
+            h.trim_matches(|c| c == '[' || c == ']').to_string(),
             port_str.parse().ok()?,
         )
     };
@@ -865,7 +866,7 @@ pub fn parse_trojan(link: &str) -> Option<Value> {
     } else if security == "reality" {
         let mut tls = json!({
             "enabled": true,
-            "server_name": params.get("sni").unwrap_or(&host.to_string()),
+            "server_name": params.get("sni").filter(|s| !s.is_empty()).map(|s| s.as_str()).unwrap_or(host),
             "reality": {
                 "enabled": true,
                 "public_key": params.get("pbk").unwrap_or(&"".to_string()),
@@ -886,7 +887,7 @@ pub fn parse_trojan(link: &str) -> Option<Value> {
         // Default: treat as TLS for unrecognized security values
         out["tls"] = json!({
             "enabled": true,
-            "server_name": params.get("sni").unwrap_or(&host.to_string()),
+            "server_name": params.get("sni").filter(|s| !s.is_empty()).map(|s| s.as_str()).unwrap_or(host),
             "insecure": true
         });
     }
@@ -986,7 +987,7 @@ pub fn parse_hysteria2(link: &str) -> Option<Value> {
         "password": password,
         "tls": {
             "enabled": true,
-            "server_name": params.get("sni").unwrap_or(&host.to_string()),
+            "server_name": params.get("sni").filter(|s| !s.is_empty()).map(|s| s.as_str()).unwrap_or(host),
             "insecure": true
         }
     }))
@@ -1010,7 +1011,7 @@ pub fn parse_tuic(link: &str) -> Option<Value> {
         "congestion_control": "bbr",
         "tls": {
             "enabled": true,
-            "server_name": params.get("sni").unwrap_or(&host.to_string()),
+            "server_name": params.get("sni").filter(|s| !s.is_empty()).map(|s| s.as_str()).unwrap_or(host),
             "insecure": true
         }
     }))
@@ -1880,7 +1881,6 @@ fn ad_domains() -> Vec<&'static str> {
         "tapad.com",
         "tidaltv.com",
         "turn.com",
-        "yahoo.com/ads",
         "yieldmo.com",
         "ads.yahoo.com",
     ]
@@ -2815,8 +2815,12 @@ pub fn generate_mass_test_config(links: Vec<String>, start_port: u16) -> Value {
 }
 
 pub fn generate_single_test_config(link: &str, port: u16) -> Value {
+    generate_single_test_config_with_core(link, port, false)
+}
+
+pub fn generate_single_test_config_with_core(link: &str, port: u16, force_xray: bool) -> Value {
     if let Some(parsed) = parse_link(link) {
-        if link_transport_requires_xray(&parsed) {
+        if force_xray || link_transport_requires_xray(&parsed) {
             if let Some((mut cfg, _)) = generate_xray_config(link, port, None, false) {
                 cfg["__core__"] = json!("xray");
                 return cfg;
@@ -3025,10 +3029,15 @@ fn build_xray_proxy_outbound(
                 tls_settings["fingerprint"] =
                     utls.get("fingerprint").unwrap_or(&json!("chrome")).clone();
             }
+            let mut has_pin = false;
             if let Some(pin) = tls.get("pinned_cert_sha256").and_then(|v| v.as_str()) {
                 if !pin.is_empty() {
                     tls_settings["pinnedPeerCertSha256"] = json!(pin);
+                    has_pin = true;
                 }
+            }
+            if !has_pin && tls.get("insecure").and_then(|v| v.as_bool()).unwrap_or(false) {
+                tls_settings["allowInsecure"] = json!(true);
             }
             if let Some(vcn) = tls.get("verify_peer_cert_by_name").and_then(|v| v.as_str()) {
                 if !vcn.is_empty() {
@@ -3409,5 +3418,61 @@ mod tests {
                 assert_ne!(gw, "172.19.0.1");
             }
         }
+    }
+
+    #[test]
+    fn pre_release_parser_and_xray_fixes_hold() {
+        // 1. VMess with empty sni/host falls back to server address
+        let vmess_payload = json!({
+            "v": "2",
+            "ps": "EmptyFields",
+            "add": "cdn.example.com",
+            "port": "443",
+            "id": "11111111-1111-1111-1111-111111111111",
+            "aid": 0,
+            "net": "ws",
+            "host": "",
+            "path": "/ws",
+            "tls": "tls",
+            "sni": ""
+        });
+        let vmess_link = format!(
+            "vmess://{}",
+            general_purpose::STANDARD.encode(vmess_payload.to_string().as_bytes())
+        );
+        let parsed_vmess = parse_link(&vmess_link).expect("vmess parses");
+        assert_eq!(parsed_vmess["tls"]["server_name"], "cdn.example.com");
+        assert_eq!(parsed_vmess["transport"]["headers"]["Host"], "cdn.example.com");
+
+        // 2. Shadowsocks 2022 password with ':' and plaintext SIP002 preserve full password
+        let ss2022_auth = general_purpose::STANDARD.encode(b"2022-blake3-aes-128-gcm:keyA:keyB");
+        let ss2022_link = format!("ss://{}@ss.example.com:8388#SS2022", ss2022_auth);
+        let parsed_ss2022 = parse_link(&ss2022_link).expect("ss2022 parses");
+        assert_eq!(parsed_ss2022["method"], "2022-blake3-aes-128-gcm");
+        assert_eq!(parsed_ss2022["password"], "keyA:keyB");
+
+        let parsed_plain_ss = parse_link("ss://aes-256-gcm:sec%3Aret@plain.example.com:8388#Plain")
+            .expect("plaintext sip002 ss parses");
+        assert_eq!(parsed_plain_ss["method"], "aes-256-gcm");
+        assert_eq!(parsed_plain_ss["password"], "sec:ret");
+
+        // 3. Hysteria2 / TUIC empty sni falls back to host
+        let parsed_hy2 = parse_link("hysteria2://pass@hy.example.com:443?sni=#Hy2").expect("hy2 parses");
+        assert_eq!(parsed_hy2["tls"]["server_name"], "hy.example.com");
+        let parsed_tuic = parse_link("tuic://uuid:pass@tu.example.com:443?sni=#Tuic").expect("tuic parses");
+        assert_eq!(parsed_tuic["tls"]["server_name"], "tu.example.com");
+
+        // 4. Unpinned VLESS TLS emits allowInsecure=true in Xray while pinned omits it,
+        //    and generate_single_test_config_with_core respects force_xray=true
+        let unpinned_ws = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&path=%2Fws&sni=example.com#Unpinned";
+        let (xr_unpinned, _) = generate_xray_config(unpinned_ws, 31000, None, false).expect("xray unpinned");
+        assert_eq!(
+            xr_unpinned["outbounds"][0]["streamSettings"]["tlsSettings"]["allowInsecure"],
+            true
+        );
+        let single_forced = generate_single_test_config_with_core(unpinned_ws, 30010, true);
+        assert_eq!(single_forced["__core__"], "xray");
+        let single_auto = generate_single_test_config_with_core(unpinned_ws, 30010, false);
+        assert!(single_auto.get("__core__").is_none());
     }
 }

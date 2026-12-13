@@ -1335,34 +1335,28 @@ html[data-theme="light"] .circle-fill.critical {
   filter: drop-shadow(0 0 4px rgba(220, 38, 38, 0.45));
 }
 
-/* Smooth fade-in quota + time/date readout when hovering anywhere on the subscription header */
+/* Smooth borderless fade-in quota + time/date readout directly on the subscription header surface */
 .group-quota-popover {
   position: absolute;
-  right: calc(100% + 10px);
+  right: calc(100% + 12px);
   top: 50%;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 11px;
-  border-radius: 9px;
-  background: rgba(18, 20, 26, 0.96);
-  border: 1px solid var(--ov-014);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--text-strong);
+  color: var(--ov-07);
   white-space: nowrap;
   pointer-events: none;
   z-index: 30;
   opacity: 0;
   transform: translateY(-50%) translateX(6px);
-  transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-html[data-theme="light"] .group-quota-popover {
-  background: rgba(255, 255, 255, 0.97);
-  border-color: rgba(15, 23, 42, 0.12);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+  transition: opacity 0.24s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .group-header:hover .group-quota-popover {
   opacity: 1;

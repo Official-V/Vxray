@@ -17,11 +17,12 @@ fn sanitize_remote_dns(dns: &str) -> String {
 }
 
 /// Sanitize local DNS: reject "local" (causes TUN DNS loop via svchost.exe interception).
-/// Falls back to Google public DNS.
+/// Prefers the active physical LAN gateway DNS (1ms, never throttled by ISP UDP-53 filtering
+/// and bypassed by LAN rules), falling back to 8.8.8.8.
 fn sanitize_local_dns(dns: &str) -> String {
     let dns = dns.trim();
     if dns.is_empty() || dns == "local" {
-        "8.8.8.8".to_string()
+        get_physical_gateway_for_dns().unwrap_or_else(|| "8.8.8.8".to_string())
     } else {
         dns.to_string()
     }
@@ -211,35 +212,135 @@ fn parse_dns_a_response(buf: &[u8], expected_txid: u16) -> Option<String> {
     None
 }
 
+#[derive(Debug, Clone)]
+pub struct PhysicalNetworkInfo {
+    pub interface_alias: String,
+    pub gateway_ip: Option<String>,
+}
+
 #[cfg(target_os = "windows")]
-fn get_physical_gateway_for_dns() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let output = std::process::Command::new("route")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(["print", "0.0.0.0"])
-        .output()
-        .ok()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 && parts[0] == "0.0.0.0" && parts[1] == "0.0.0.0" {
-            let gw = parts[2];
-            if gw != "On-link"
-                && gw != "172.19.0.1"
-                && gw != "127.0.0.1"
-                && gw.parse::<std::net::Ipv4Addr>().is_ok()
-            {
-                return Some(gw.to_string());
+fn utf16_cstr_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len]).trim().to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn is_virtual_or_vpn_interface(alias: &str, desc: &str) -> bool {
+    let a = alias.to_ascii_lowercase();
+    let d = desc.to_ascii_lowercase();
+    const SKIP: &[&str] = &[
+        "vxray",
+        "wintun",
+        "wireguard",
+        "tailscale",
+        "zerotier",
+        "openvpn",
+        "tap-windows",
+        "loopback",
+        "vethernet",
+        "hyper-v",
+        "vmware",
+        "virtualbox",
+        "sing-box",
+        "mihomo",
+        "clash",
+        "nekobox",
+        "v2ray",
+    ];
+    SKIP.iter().any(|k| a.contains(k) || d.contains(k))
+}
+
+/// Fast (<1ms, zero-subprocess) Win32 kernel routing table lookup for the active physical
+/// default IPv4 network interface (e.g. "Wi-Fi" / "Ethernet") and its LAN gateway IP.
+/// Used by Xray (`sockopt.interface`) to bypass Wintun cleanly like sing-box's
+/// `auto_detect_interface: true`, and by DNS resolution to avoid ISP UDP-53 drops to 8.8.8.8.
+#[cfg(target_os = "windows")]
+pub fn get_physical_network_info() -> Option<PhysicalNetworkInfo> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfEntry2, GetIpForwardTable2, MIB_IF_ROW2, MIB_IPFORWARD_TABLE2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+
+    let mut table_ptr: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+    let status = unsafe { GetIpForwardTable2(AF_INET as u16, &mut table_ptr) };
+    if status != 0 || table_ptr.is_null() {
+        return None;
+    }
+
+    let mut best: Option<(u8, u32, PhysicalNetworkInfo)> = None;
+    unsafe {
+        let count = (*table_ptr).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
+        for row in rows {
+            if row.DestinationPrefix.PrefixLength != 0 {
+                continue;
+            }
+            let dst_raw = row.DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr;
+            if dst_raw != 0 {
+                continue;
+            }
+            let nh_raw = row.NextHop.Ipv4.sin_addr.S_un.S_addr;
+            let gw = std::net::Ipv4Addr::from(nh_raw.to_ne_bytes());
+            if gw.is_loopback() || gw == std::net::Ipv4Addr::new(172, 19, 0, 1) {
+                continue;
+            }
+
+            let mut if_row: MIB_IF_ROW2 = std::mem::zeroed();
+            if_row.InterfaceLuid = row.InterfaceLuid;
+            if GetIfEntry2(&mut if_row) != 0 {
+                continue;
+            }
+            if if_row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            // Skip software loopback (24) and tunnel interfaces (131)
+            if if_row.Type == 24 || if_row.Type == 131 {
+                continue;
+            }
+
+            let alias = utf16_cstr_to_string(&if_row.Alias);
+            let desc = utf16_cstr_to_string(&if_row.Description);
+            if alias.is_empty() || is_virtual_or_vpn_interface(&alias, &desc) {
+                continue;
+            }
+
+            let gw_opt = if gw.is_unspecified() {
+                None
+            } else {
+                Some(gw.to_string())
+            };
+            // Prefer routes with an explicit IPv4 gateway (tier 0) over On-link routes (tier 1),
+            // then lowest route metric.
+            let tier = if gw_opt.is_some() { 0u8 } else { 1u8 };
+            let metric = row.Metric;
+            let candidate = PhysicalNetworkInfo {
+                interface_alias: alias,
+                gateway_ip: gw_opt,
+            };
+            match &best {
+                Some((best_tier, best_metric, _))
+                    if (tier, metric) >= (*best_tier, *best_metric) => {}
+                _ => best = Some((tier, metric, candidate)),
             }
         }
+        FreeMibTable(table_ptr as *const _);
     }
-    None
+
+    best.map(|(_, _, info)| info)
 }
 
 #[cfg(not(target_os = "windows"))]
-fn get_physical_gateway_for_dns() -> Option<String> {
+pub fn get_physical_network_info() -> Option<PhysicalNetworkInfo> {
     None
+}
+
+fn get_physical_gateway_for_dns() -> Option<String> {
+    get_physical_network_info().and_then(|info| info.gateway_ip)
+}
+
+pub fn get_physical_interface_name() -> Option<String> {
+    get_physical_network_info().map(|info| info.interface_alias)
 }
 
 fn resolve_host_ipv4_via_udp(host: &str, dns_ip: &str) -> Option<String> {
@@ -255,18 +356,15 @@ fn resolve_host_ipv4_via_udp(host: &str, dns_ip: &str) -> Option<String> {
 }
 
 /// Resolves a proxy server hostname to an IPv4 address quickly and safely.
-/// When TUN mode is active (especially during a seamless server switch away from a
-/// dead server), queries the local LAN gateway over UDP/53 first so resolution
-/// bypasses Wintun and never stalls on the old proxy connection.
+/// Queries the physical LAN gateway over UDP/53 first so resolution bypasses Wintun
+/// (even during test pings while TUN is active) and avoids ISP UDP-53 throttling to 8.8.8.8.
 fn resolve_server_host_ip(host: &str, port: u16, tun_mode: bool) -> String {
     if is_ip_address(host) {
         return host.to_string();
     }
-    if tun_mode {
-        if let Some(gw) = get_physical_gateway_for_dns() {
-            if let Some(ip) = resolve_host_ipv4_via_udp(host, &gw) {
-                return ip;
-            }
+    if let Some(gw) = get_physical_gateway_for_dns() {
+        if let Some(ip) = resolve_host_ipv4_via_udp(host, &gw) {
+            return ip;
         }
     }
 
@@ -337,8 +435,10 @@ pub fn parse_vless(link: &str) -> Option<Value> {
         "packet_encoding": "xudp"
     });
 
+    let transport = params.get("type").map(|s| s.as_str()).unwrap_or("tcp");
+    // XTLS Vision flow is only valid on raw/TCP transports (strip if a provider adds it to ws/xhttp/grpc)
     if let Some(flow) = params.get("flow") {
-        if !flow.is_empty() {
+        if !flow.is_empty() && (transport == "tcp" || transport == "raw" || transport.is_empty()) {
             out["flow"] = json!(flow);
         }
     }
@@ -458,13 +558,19 @@ pub fn parse_vless(link: &str) -> Option<Value> {
     }
 
     let transport = params.get("type").map(|s| s.as_str()).unwrap_or("tcp");
+    let host_string = host.to_string();
+    let effective_http_host = params
+        .get("host")
+        .filter(|s| !s.is_empty())
+        .or_else(|| params.get("sni").filter(|s| !s.is_empty()))
+        .unwrap_or(&host_string);
     match transport {
         "ws" => {
             out["transport"] = json!({
                 "type": "ws",
                 "path": params.get("path").unwrap_or(&"/".to_string()),
                 "headers": {
-                    "Host": params.get("host").unwrap_or(&host.to_string())
+                    "Host": effective_http_host
                 }
             });
         }
@@ -478,14 +584,14 @@ pub fn parse_vless(link: &str) -> Option<Value> {
             out["transport"] = json!({
                 "type": "httpupgrade",
                 "path": params.get("path").unwrap_or(&"/".to_string()),
-                "host": params.get("host").unwrap_or(&host.to_string())
+                "host": effective_http_host
             });
         }
         "xhttp" | "splithttp" => {
             let mut xhttp = json!({
                 "type": "xhttp",
                 "path": params.get("path").unwrap_or(&"/".to_string()),
-                "host": params.get("host").unwrap_or(&host.to_string())
+                "host": effective_http_host
             });
             if let Some(mode) = params.get("mode") {
                 if !mode.is_empty() {
@@ -504,7 +610,7 @@ pub fn parse_vless(link: &str) -> Option<Value> {
         "h2" | "http" => {
             out["transport"] = json!({
                 "type": "http",
-                "host": [params.get("host").unwrap_or(&host.to_string())],
+                "host": [effective_http_host],
                 "path": params.get("path").unwrap_or(&"/".to_string())
             });
         }
@@ -786,13 +892,19 @@ pub fn parse_trojan(link: &str) -> Option<Value> {
     }
 
     let transport = params.get("type").map(|s| s.as_str()).unwrap_or("tcp");
+    let host_string = host.to_string();
+    let effective_http_host = params
+        .get("host")
+        .filter(|s| !s.is_empty())
+        .or_else(|| params.get("sni").filter(|s| !s.is_empty()))
+        .unwrap_or(&host_string);
     match transport {
         "ws" => {
             out["transport"] = json!({
                 "type": "ws",
                 "path": params.get("path").unwrap_or(&"/".to_string()),
                 "headers": {
-                    "Host": params.get("host").unwrap_or(&host.to_string())
+                    "Host": effective_http_host
                 }
             });
         }
@@ -806,14 +918,14 @@ pub fn parse_trojan(link: &str) -> Option<Value> {
             out["transport"] = json!({
                 "type": "httpupgrade",
                 "path": params.get("path").unwrap_or(&"/".to_string()),
-                "host": params.get("host").unwrap_or(&host.to_string())
+                "host": effective_http_host
             });
         }
         "xhttp" | "splithttp" => {
             let mut xhttp = json!({
                 "type": "xhttp",
                 "path": params.get("path").unwrap_or(&"/".to_string()),
-                "host": params.get("host").unwrap_or(&host.to_string())
+                "host": effective_http_host
             });
             if let Some(mode) = params.get("mode") {
                 if !mode.is_empty() {
@@ -832,7 +944,7 @@ pub fn parse_trojan(link: &str) -> Option<Value> {
         "h2" | "http" => {
             out["transport"] = json!({
                 "type": "http",
-                "host": [params.get("host").unwrap_or(&host.to_string())],
+                "host": [effective_http_host],
                 "path": params.get("path").unwrap_or(&"/".to_string())
             });
         }
@@ -2683,12 +2795,15 @@ pub fn generate_mass_test_config(links: Vec<String>, start_port: u16) -> Value {
         }
     }
 
+    let local_dns = get_physical_gateway_for_dns().unwrap_or_else(|| "8.8.8.8".to_string());
+
     json!({
         "log": {"level": "fatal"},
         "dns": {
             "servers": [
-                {"tag": "dns_local", "address": "8.8.8.8", "detour": "direct"}
-            ]
+                {"tag": "dns_local", "address": local_dns, "detour": "direct"}
+            ],
+            "strategy": "ipv4_only"
         },
         "inbounds": inbounds,
         "outbounds": outbounds,
@@ -2710,11 +2825,13 @@ pub fn generate_single_test_config(link: &str, port: u16) -> Value {
     }
     generate_mass_test_config(vec![link.to_string()], port)
 }
-pub fn generate_xray_config(
+
+fn build_xray_proxy_outbound(
     link: &str,
-    port: u16,
-    settings: Option<&crate::core::settings::Settings>,
+    tag: &str,
+    resolve_ip: bool,
     tun_mode: bool,
+    physical_iface: Option<&str>,
 ) -> Option<(Value, String)> {
     let sb = parse_link(link)?;
 
@@ -2724,13 +2841,20 @@ pub fn generate_xray_config(
     }
 
     let host = sb.get("server").and_then(|s| s.as_str())?;
+    if host.is_empty() {
+        return None;
+    }
     let server_port = sb
         .get("server_port")
         .and_then(|p| p.as_u64())
         .map(|p| p as u16)
         .unwrap_or(443);
 
-    let proxy_ip = resolve_server_host_ip(host, server_port, tun_mode);
+    let target_addr = if resolve_ip {
+        resolve_server_host_ip(host, server_port, tun_mode)
+    } else {
+        host.to_string()
+    };
 
     let mut stream_settings = json!({
         "network": "tcp",
@@ -2747,7 +2871,7 @@ pub fn generate_xray_config(
         let xray_net = match net {
             "xhttp" | "splithttp" => "xhttp",
             "http" | "h2" => "h2",
-            other => other,  // httpupgrade, ws, grpc, tcp stay as-is
+            other => other, // httpupgrade, ws, grpc, tcp stay as-is
         };
         stream_settings["network"] = json!(xray_net);
 
@@ -2828,7 +2952,8 @@ pub fn generate_xray_config(
             if t_host.is_array() {
                 t_host = t_host[0].clone();
             }
-            let mode = transport.get("mode")
+            let mode = transport
+                .get("mode")
                 .and_then(|m| m.as_str())
                 .unwrap_or("auto");
             let mut xh = json!({
@@ -2914,8 +3039,18 @@ pub fn generate_xray_config(
         }
     }
 
+    // Bind outbound sockets to the active physical adapter (e.g. "Wi-Fi") so Xray bypasses
+    // Wintun identically to sing-box's auto_detect_interface — critical for both TUN connections
+    // and pinging Xray servers while TUN mode is active.
+    if let Some(iface) = physical_iface {
+        if !iface.is_empty() {
+            stream_settings["sockopt"] = json!({ "interface": iface });
+        }
+    }
+
     let outbound_settings = if protocol == "vless" {
-        let vless_encryption = sb.get("encryption")
+        let vless_encryption = sb
+            .get("encryption")
             .and_then(|e| e.as_str())
             .unwrap_or("none");
         let mut user = json!({
@@ -2923,14 +3058,17 @@ pub fn generate_xray_config(
             "encryption": vless_encryption,
             "packetEncoding": "xudp"
         });
-        if let Some(flow) = sb.get("flow") {
-            if flow.as_str().unwrap_or("") != "" {
-                user["flow"] = flow.clone();
+        let is_tcp_net = stream_settings.get("network").and_then(|n| n.as_str()) == Some("tcp");
+        if is_tcp_net {
+            if let Some(flow) = sb.get("flow") {
+                if flow.as_str().unwrap_or("") != "" {
+                    user["flow"] = flow.clone();
+                }
             }
         }
         json!({
             "vnext": [{
-                "address": proxy_ip,
+                "address": target_addr,
                 "port": server_port,
                 "users": [user]
             }]
@@ -2938,7 +3076,7 @@ pub fn generate_xray_config(
     } else if protocol == "vmess" {
         json!({
             "vnext": [{
-                "address": proxy_ip,
+                "address": target_addr,
                 "port": server_port,
                 "users": [{
                     "id": sb.get("uuid").unwrap_or(&json!("")),
@@ -2951,35 +3089,115 @@ pub fn generate_xray_config(
         // trojan
         json!({
             "servers": [{
-                "address": proxy_ip,
+                "address": target_addr,
                 "port": server_port,
                 "password": sb.get("password").unwrap_or(&json!(""))
             }]
         })
     };
 
+    Some((
+        json!({
+            "tag": tag,
+            "protocol": protocol,
+            "settings": outbound_settings,
+            "streamSettings": stream_settings
+        }),
+        target_addr,
+    ))
+}
+
+/// Builds a single multi-inbound Xray config (mirroring V2RayN's batch speedtest) so all Xray
+/// servers in a group can be latency-tested concurrently inside one Xray process with physical
+/// NIC binding and fast local LAN DNS.
+pub fn generate_mass_xray_test_config(links: Vec<String>, start_port: u16) -> Value {
+    let net_info = get_physical_network_info();
+    let physical_iface = net_info.as_ref().map(|n| n.interface_alias.as_str());
+    let local_dns = net_info
+        .as_ref()
+        .and_then(|n| n.gateway_ip.clone())
+        .unwrap_or_else(|| "8.8.8.8".to_string());
+
+    let mut inbounds = vec![];
+    let mut outbounds = vec![];
+    let mut rules = vec![];
+
+    for (i, link) in links.iter().enumerate() {
+        let tag = format!("proxy-{}", i);
+        if let Some((outbound, _)) =
+            build_xray_proxy_outbound(link, &tag, false, false, physical_iface)
+        {
+            let port = start_port + (i as u16);
+            let in_tag = format!("in-{}", i);
+            inbounds.push(json!({
+                "tag": in_tag,
+                "listen": "127.0.0.1",
+                "port": port,
+                "protocol": "http",
+                "settings": { "allowTransparent": false }
+            }));
+            outbounds.push(outbound);
+            rules.push(json!({
+                "type": "field",
+                "inboundTag": [format!("in-{}", i)],
+                "outboundTag": tag
+            }));
+        }
+    }
+
+    let mut dns_servers = vec![local_dns.clone()];
+    if local_dns != "8.8.8.8" {
+        dns_servers.push("8.8.8.8".to_string());
+    }
+
+    json!({
+        "log": { "loglevel": "none" },
+        "dns": {
+            "servers": dns_servers,
+            "queryStrategy": "UseIPv4"
+        },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": rules
+        }
+    })
+}
+
+pub fn generate_xray_config(
+    link: &str,
+    port: u16,
+    settings: Option<&crate::core::settings::Settings>,
+    tun_mode: bool,
+) -> Option<(Value, String)> {
+    let net_info = get_physical_network_info();
+    let physical_iface = net_info.as_ref().map(|n| n.interface_alias.as_str());
+    let (proxy_outbound, proxy_ip) =
+        build_xray_proxy_outbound(link, "proxy", true, tun_mode, physical_iface)?;
+
+    let direct_outbound = if let Some(iface) = physical_iface {
+        json!({
+            "protocol": "freedom",
+            "tag": "direct",
+            "streamSettings": { "sockopt": { "interface": iface } }
+        })
+    } else {
+        json!({"protocol": "freedom", "tag": "direct"})
+    };
+
     let is_proxy_only_sys = !tun_mode && settings.map_or(false, |s| s.proxy_only_mode);
 
-    let mut outbounds = if is_proxy_only_sys {
+    let outbounds = if is_proxy_only_sys {
         vec![
-            json!({"protocol": "freedom", "tag": "direct"}),
-            json!({
-                "tag": "proxy",
-                "protocol": protocol,
-                "settings": outbound_settings,
-                "streamSettings": stream_settings
-            }),
+            direct_outbound,
+            proxy_outbound,
             json!({"protocol": "blackhole", "tag": "block"}),
         ]
     } else {
         vec![
-            json!({
-                "tag": "proxy",
-                "protocol": protocol,
-                "settings": outbound_settings,
-                "streamSettings": stream_settings
-            }),
-            json!({"protocol": "freedom", "tag": "direct"}),
+            proxy_outbound,
+            direct_outbound,
             json!({"protocol": "blackhole", "tag": "block"}),
         ]
     };
@@ -3014,57 +3232,56 @@ pub fn generate_xray_config(
         rules.extend(build_xray_routing_rules(s));
     }
 
-    let mut cfg = json!({
-            "__core__": "xray",
-            "log": {
-                "loglevel": "warning"
-            },
-            "inbounds": if settings.is_some() {
-                vec![json!({
+    let local_dns = sanitize_local_dns(settings.map(|s| s.local_dns.as_str()).unwrap_or("local"));
+    let mut dns_servers = vec![local_dns.clone()];
+    if local_dns != "8.8.8.8" {
+        dns_servers.push("8.8.8.8".to_string());
+    }
+    if local_dns != "1.1.1.1" {
+        dns_servers.push("1.1.1.1".to_string());
+    }
+
+    let cfg = json!({
+        "__core__": "xray",
+        "log": {
+            "loglevel": "warning"
+        },
+        "dns": {
+            "servers": dns_servers,
+            "queryStrategy": "UseIPv4"
+        },
+        "inbounds": if settings.is_some() {
+            vec![json!({
+                "listen": "127.0.0.1",
+                "port": port + 1,
+                "protocol": "socks",
+                "settings": { "udp": true },
+                "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
+            })]
+        } else {
+            vec![
+                json!({
+                    "listen": "127.0.0.1",
+                    "port": port,
+                    "protocol": "http",
+                    "settings": { "allowTransparent": false },
+                    "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
+                }),
+                json!({
                     "listen": "127.0.0.1",
                     "port": port + 1,
                     "protocol": "socks",
                     "settings": { "udp": true },
                     "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-                })]
-            } else {
-                vec![
-                    json!({
-                        "listen": "127.0.0.1",
-                        "port": port,
-                        "protocol": "http",
-                        "settings": { "allowTransparent": false },
-                        "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-                    }),
-                    json!({
-                        "listen": "127.0.0.1",
-                        "port": port + 1,
-                        "protocol": "socks",
-                        "settings": { "udp": true },
-                        "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-                    })
-                ]
-            },
-            "outbounds": outbounds,
-            "routing": {
-                "domainStrategy": "AsIs",
-                "rules": rules
-            }
-        });
-
-    if tun_mode {
-        let local_dns = sanitize_local_dns(
-            settings.map(|s| s.local_dns.as_str()).unwrap_or("local"),
-        );
-        let mut servers = vec![local_dns.clone()];
-        if local_dns != "8.8.8.8" {
-            servers.push("8.8.8.8".to_string());
+                })
+            ]
+        },
+        "outbounds": outbounds,
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": rules
         }
-        if local_dns != "1.1.1.1" {
-            servers.push("1.1.1.1".to_string());
-        }
-        cfg["dns"] = json!({ "servers": servers });
-    }
+    });
 
     Some((cfg, proxy_ip))
 }
@@ -3161,5 +3378,36 @@ mod tests {
         // Ensure sing-box cleaner strips Xray-only TLS pinning fields safely
         let cleaned_xh = clean_singbox_proxy(parsed_xh);
         assert!(cleaned_xh["tls"].get("pinned_cert_sha256").is_none());
+
+        // Sweden link: missing host= param must fall back to sni=SWAED.mastermarly.ir (not LAF.aroonsid.ir)
+        let sweden_link = "vless://e0de3e8d-2739-45dc-b724-662035796f23@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&headerType=none&path=%3Fed%3D2048&sni=SWAED.mastermarly.ir&fp=chrome#SE";
+        let sweden_sb = clean_singbox_proxy(parse_link(sweden_link).expect("sweden parses"));
+        assert_eq!(sweden_sb["transport"]["headers"]["Host"], "SWAED.mastermarly.ir");
+        assert_eq!(sweden_sb["transport"]["max_early_data"], 2048);
+
+        // Mass sing-box test config must use ipv4_only strategy (prevents AAAA SOA hang)
+        let sb_mass = generate_mass_test_config(vec![ws_link.to_string(), sweden_link.to_string()], 25000);
+        assert_eq!(sb_mass["dns"]["strategy"], "ipv4_only");
+        assert_eq!(sb_mass["inbounds"].as_array().unwrap().len(), 2);
+
+        // Mass Xray test config must bundle Reality+MLKEM and XHTTP+pcs cleanly with UseIPv4 DNS
+        let reality_link = "vless://e0de3e8d-2739-45dc-b724-662035796f23@LAST.kimjo.ir:45179?encryption=mlkem768x25519plus.native.0rtt.mQv1XlozzcwLsVa5Y_cgPD2M-U0CgRI550C_ehZkXjw&security=reality&type=tcp&headerType=none&flow=xtls-rprx-vision&sni=www.hetzner.com&fp=chrome&pbk=egZynJAwPTXhxzAxwOrI8ok6mpHQUWM2HwoC_R3EuiM&sid=e3a14fe4867b06e5&spx=%2F#RO";
+        let xr_mass = generate_mass_xray_test_config(vec![xhttp_link.to_string(), reality_link.to_string()], 26000);
+        assert_eq!(xr_mass["dns"]["queryStrategy"], "UseIPv4");
+        assert_eq!(xr_mass["inbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(xr_mass["outbounds"][0]["streamSettings"]["tlsSettings"]["pinnedPeerCertSha256"], "CD6E838B9BFE31CAB8B3D5C858B0D6223FE84ECE236C1FDB281BE93C302E1E6E");
+        assert_eq!(xr_mass["outbounds"][1]["settings"]["vnext"][0]["users"][0]["flow"], "xtls-rprx-vision");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn physical_network_info_skips_virtual_tun_adapters() {
+        if let Some(info) = get_physical_network_info() {
+            assert!(!info.interface_alias.is_empty());
+            assert!(!info.interface_alias.to_ascii_lowercase().contains("vxray"));
+            if let Some(gw) = info.gateway_ip {
+                assert_ne!(gw, "172.19.0.1");
+            }
+        }
     }
 }

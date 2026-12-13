@@ -10,6 +10,15 @@ on:
         description: 'Release tag (e.g. v2.2)'
         required: true
         default: 'v2.2'
+      platform:
+        description: 'Target platforms to build'
+        required: true
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - windows
+          - linux
 
 permissions:
   contents: write
@@ -17,6 +26,7 @@ permissions:
 jobs:
   build-linux:
     name: Build Linux (x64 AppImage & deb)
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.platform != 'windows'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -83,5 +93,81 @@ jobs:
           files: |
             releases/*.AppImage
             releases/*.deb
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-windows:
+    name: Build Windows (x64 & x32 NSIS installers)
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.platform != 'linux'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust toolchain (x64 + i686)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+
+      - name: Install Node dependencies
+        run: npm ci || npm install
+
+      - name: Build Windows x64 installer
+        run: npm run build
+
+      - name: Stage 32-bit core binaries into bin-x86
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path bin-x86, _dl | Out-Null
+
+          curl.exe -sSL -o _dl/sb32.zip https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-386.zip
+          Expand-Archive -Path _dl/sb32.zip -DestinationPath _dl/sb32 -Force
+          $sbExe = Get-ChildItem -Path _dl/sb32 -Recurse -Filter sing-box.exe | Select-Object -First 1
+          Copy-Item -Force $sbExe.FullName bin-x86/sing-box.exe
+
+          curl.exe -sSL -o _dl/xr32.zip https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-32.zip
+          Expand-Archive -Path _dl/xr32.zip -DestinationPath _dl/xr32 -Force
+          $xrExe = Get-ChildItem -Path _dl/xr32 -Recurse -Filter xray.exe | Select-Object -First 1
+          Copy-Item -Force $xrExe.FullName bin-x86/xray.exe
+
+          curl.exe -sSL -o _dl/wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          Expand-Archive -Path _dl/wintun.zip -DestinationPath _dl/wintun -Force
+          $wintunDll = Get-ChildItem -Path _dl/wintun -Recurse -Filter wintun.dll | Where-Object { $_.Directory.Name -eq 'x86' } | Select-Object -First 1
+          Copy-Item -Force $wintunDll.FullName bin-x86/wintun.dll
+
+          Copy-Item -Force bin/geoip.dat bin-x86/geoip.dat
+          Copy-Item -Force bin/geosite.dat bin-x86/geosite.dat
+          Remove-Item -Recurse -Force _dl
+
+      - name: Build Windows x32 installer
+        run: npm run build:32
+
+      - name: Normalize Windows x32 installer name
+        run: node rename-installer.js
+
+      - name: Collect Windows installers into releases/
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version -replace '\.0$', ''
+          New-Item -ItemType Directory -Force -Path releases | Out-Null
+          $x64 = Get-ChildItem 'src-tauri/target/release/bundle/nsis' -Filter '*x64-setup.exe' | Select-Object -First 1
+          $x32 = Get-ChildItem 'src-tauri/target/i686-pc-windows-msvc/release/bundle/nsis' -Filter '*x32-setup.exe' | Select-Object -First 1
+          Copy-Item -Force $x64.FullName "releases/Vxray-${ver}_x64-setup.exe"
+          Copy-Item -Force $x32.FullName "releases/Vxray-${ver}_x32-setup.exe"
+          Get-ChildItem releases
+
+      - name: Upload Windows installers to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
+          files: |
+            releases/*.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -900,20 +900,19 @@ async function refreshServerList() {
       if (hasDataQuota || hasExpireQuota) {
         const cluster = document.createElement('div');
         cluster.className = 'group-quota-cluster';
-        const popoverParts = [];
+        const popoverSegments = [];
 
         if (hasDataQuota) {
           const used = (groupData.upload || 0) + (groupData.download || 0);
           const remaining = Math.max(0, groupData.total - used);
           const remainingPct = Math.max(0, Math.min(100, Math.round((remaining / groupData.total) * 100)));
           const colorClass = remainingPct <= 20 ? 'critical' : remainingPct <= 50 ? 'warning' : 'success';
-          popoverParts.push(`${formatBytes(remaining)} / ${formatBytes(groupData.total)}`);
-
-          const shell = document.createElement('div');
-          shell.className = 'group-ring-shell ' + colorClass;
+          popoverSegments.push(
+            `<span class="gq-seg"><span class="gq-dot ${colorClass}"></span><span class="gq-val">${escapeHtml(formatBytes(remaining))} / ${escapeHtml(formatBytes(groupData.total))}</span></span>`
+          );
 
           const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-          svg.setAttribute('viewBox', '-1 -1 38 38');
+          svg.setAttribute('viewBox', '-4 -4 44 44');
           svg.setAttribute('class', 'circular-chart');
 
           const pathBg = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -925,26 +924,20 @@ async function refreshServerList() {
           pathFill.setAttribute('stroke-dasharray', remainingPct + ', 100');
           pathFill.setAttribute('d', 'M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831');
 
-          const dataVal = document.createElement('span');
-          dataVal.className = 'ring-inner-value';
-          dataVal.textContent = remainingPct + '%';
-
           svg.appendChild(pathBg);
           svg.appendChild(pathFill);
-          shell.appendChild(svg);
-          shell.appendChild(dataVal);
-          cluster.appendChild(shell);
+          cluster.appendChild(svg);
         }
 
         if (hasExpireQuota) {
           const expInfo = computeExpireInfo(groupData.expire);
-          popoverParts.push(expInfo.compactText);
-
-          const shell = document.createElement('div');
-          shell.className = 'group-ring-shell ' + expInfo.statusClass;
+          const dateBadge = expInfo.expired ? '' : `<span class="gq-date">${escapeHtml(expInfo.dateStr)}</span>`;
+          popoverSegments.push(
+            `<span class="gq-seg"><span class="gq-dot ${expInfo.statusClass}"></span><span class="gq-val">${escapeHtml(expInfo.compactText)}</span>${dateBadge}</span>`
+          );
 
           const tSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-          tSvg.setAttribute('viewBox', '-1 -1 38 38');
+          tSvg.setAttribute('viewBox', '-4 -4 44 44');
           tSvg.setAttribute('class', 'circular-chart');
 
           const tBg = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -958,19 +951,12 @@ async function refreshServerList() {
 
           tSvg.appendChild(tBg);
           tSvg.appendChild(tFill);
-
-          const miniLabel = document.createElement('span');
-          miniLabel.className = 'ring-inner-value';
-          miniLabel.textContent = expInfo.ringShort;
-
-          shell.appendChild(tSvg);
-          shell.appendChild(miniLabel);
-          cluster.appendChild(shell);
+          cluster.appendChild(tSvg);
         }
 
         const popover = document.createElement('div');
         popover.className = 'group-quota-popover';
-        popover.textContent = popoverParts.join('  ·  ');
+        popover.innerHTML = popoverSegments.join('<span class="gq-sep">·</span>');
         cluster.appendChild(popover);
 
         header.appendChild(cluster);
@@ -2225,7 +2211,7 @@ function isElementLoading(el) {
 }
 
 function createGlowLoaderMarkup() {
-  return '<span class="latency-spinner" aria-hidden="true"></span>';
+  return '<span class="latency-spinner-wrap" aria-hidden="true"><span class="latency-spinner-track"></span><span class="latency-spinner"></span></span>';
 }
 
 async function pingSingleItem(link) {
@@ -2431,6 +2417,19 @@ async function updateSingleSubscription(groupKey) {
   const btn = document.getElementById(btnId);
   if (btn) btn.classList.add('updating');
 
+  const groupEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
+  const headerEl = groupEl ? groupEl.querySelector('.group-header') : null;
+  let headerSpinner = null;
+  if (headerEl && !headerEl.querySelector('.group-refresh-spinner')) {
+    headerEl.classList.add('is-updating');
+    headerSpinner = document.createElement('span');
+    headerSpinner.className = 'group-refresh-spinner';
+    headerSpinner.innerHTML = createGlowLoaderMarkup();
+    const countNode = headerEl.querySelector('.group-count');
+    if (countNode) headerEl.insertBefore(headerSpinner, countNode);
+    else headerEl.appendChild(headerSpinner);
+  }
+
   try {
     await invoke('update_subscription', { url: groupKey });
     await refreshServerList();
@@ -2439,6 +2438,8 @@ async function updateSingleSubscription(groupKey) {
     log(t('log.update_failed', null, {err: e}));
   }
 
+  if (headerSpinner && headerSpinner.parentNode) headerSpinner.remove();
+  if (headerEl) headerEl.classList.remove('is-updating');
   if (btn) btn.classList.remove('updating');
 }
 

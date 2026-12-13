@@ -628,7 +628,7 @@ pub async fn update_subscription(
         .map_err(|e| e.to_string())?;
 
     let mut active_client = direct_client.clone();
-    let response = match send_sub_request(&direct_client, "Vxray/2.1").await {
+    let response = match send_sub_request(&direct_client, "Vxray/2.2").await {
         Ok(resp) => resp,
         Err(direct_err) => {
             if proxy_available {
@@ -640,7 +640,7 @@ pub async fn update_subscription(
                     .build()
                     .map_err(|e| e.to_string())?;
                 active_client = proxied_client.clone();
-                send_sub_request(&proxied_client, "Vxray/2.1")
+                send_sub_request(&proxied_client, "Vxray/2.2")
                     .await
                     .map_err(|_| direct_err.to_string())?
             } else {

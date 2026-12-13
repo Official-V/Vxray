@@ -80,10 +80,12 @@ const bundleDir = path.join(ROOT, 'src-tauri', 'target', 'release', 'bundle');
 const appimageDir = path.join(bundleDir, 'appimage');
 const debDir = path.join(bundleDir, 'deb');
 
+const displayVer = require('./package.json').version.replace(/\.0$/, '');
+
 if (fs.existsSync(appimageDir)) {
   for (const f of fs.readdirSync(appimageDir)) {
     if (f.endsWith('.AppImage')) {
-      const targetName = f.replace(/_2\.\d+\.\d+/, '_2.1');
+      const targetName = f.replace(/_\d+\.\d+\.\d+/, `_${displayVer}`);
       fs.copyFileSync(path.join(appimageDir, f), path.join(releasesDir, targetName));
       console.log(`[build:linux] Created: releases/${targetName}`);
     }
@@ -93,7 +95,7 @@ if (fs.existsSync(appimageDir)) {
 if (fs.existsSync(debDir)) {
   for (const f of fs.readdirSync(debDir)) {
     if (f.endsWith('.deb')) {
-      const targetName = f.replace(/_2\.\d+\.\d+/, '_2.1');
+      const targetName = f.replace(/_\d+\.\d+\.\d+/, `_${displayVer}`);
       fs.copyFileSync(path.join(debDir, f), path.join(releasesDir, targetName));
       console.log(`[build:linux] Created: releases/${targetName}`);
     }

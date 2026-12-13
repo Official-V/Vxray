@@ -119,11 +119,22 @@ fn pick_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
                     .find(|a| lower(a).ends_with(".exe") && !lower(a).contains("portable"))
             })
     } else {
-        assets
-            .iter()
-            .find(|a| (lower(a).ends_with(".appimage") || lower(a).ends_with(".deb")) && lower(a).contains(tag))
-            .or_else(|| assets.iter().find(|a| lower(a).ends_with(".appimage")))
-            .or_else(|| assets.iter().find(|a| lower(a).ends_with(".deb")))
+        let prefer_appimage = std::env::var_os("APPIMAGE").is_some();
+        if prefer_appimage {
+            assets
+                .iter()
+                .find(|a| lower(a).ends_with(".appimage") && lower(a).contains(tag))
+                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".appimage")))
+                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".deb") && lower(a).contains(tag)))
+                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".deb")))
+        } else {
+            assets
+                .iter()
+                .find(|a| lower(a).ends_with(".deb") && lower(a).contains(tag))
+                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".deb")))
+                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".appimage") && lower(a).contains(tag)))
+                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".appimage")))
+        }
     }
 }
 
@@ -459,6 +470,55 @@ pub async fn install_update(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path_lower = installer.to_string_lossy().to_ascii_lowercase();
+        if path_lower.ends_with(".appimage") {
+            let _ = std::fs::set_permissions(installer, std::fs::Permissions::from_mode(0o755));
+            let mut launch_target = installer.to_path_buf();
+            if let Some(current_appimage) = std::env::var_os("APPIMAGE") {
+                let current_path = std::path::PathBuf::from(current_appimage);
+                if let Some(parent) = current_path.parent() {
+                    let staged = parent.join(format!(
+                        ".{}.new",
+                        current_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Vxray.AppImage")
+                    ));
+                    if std::fs::copy(installer, &staged).is_ok() {
+                        let _ = std::fs::set_permissions(
+                            &staged,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                        if std::fs::rename(&staged, &current_path).is_ok() {
+                            launch_target = current_path;
+                        } else {
+                            let _ = std::fs::remove_file(&staged);
+                        }
+                    }
+                }
+            }
+            let _ = std::process::Command::new(&launch_target)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("could not launch new AppImage: {e}"))?;
+        } else if path_lower.ends_with(".deb") {
+            let deb_res = std::process::Command::new("pkexec")
+                .args(["dpkg", "-i"])
+                .arg(installer)
+                .spawn();
+            if deb_res.is_err() {
+                let _ = std::process::Command::new("xdg-open").arg(installer).spawn();
+            }
+        } else if let Some(dir) = installer.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        }
+    }
+
     // Give the shell a beat to spawn the installer, then quit so it can write over us.
     std::thread::sleep(Duration::from_millis(600));
     std::process::exit(0);
@@ -587,7 +647,17 @@ fn os_name() -> String {
 
 #[cfg(not(windows))]
 fn os_name() -> String {
-    "Unknown".to_string()
+    if let Ok(content) = std::fs::read_to_string("/etc/os-release") {
+        for line in content.lines() {
+            if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                let clean = val.trim().trim_matches('"');
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+    }
+    "Linux".to_string()
 }
 
 // Same resolution CoreManager uses: beside the installed exe, with the _up_ and dev
@@ -625,9 +695,11 @@ pub async fn get_system_info(
     let bin_dir = resolve_bin_dir();
     // Both cores are asked together: a stalled binary costs its own eight seconds either way,
     // and they are independent of each other.
+    let sb_bin = format!("sing-box{}", crate::core::manager::EXE_EXT);
+    let xr_bin = format!("xray{}", crate::core::manager::EXE_EXT);
     let (singbox_version, xray_version) = tokio::join!(
-        core_version(&bin_dir, "sing-box.exe"),
-        core_version(&bin_dir, "xray.exe"),
+        core_version(&bin_dir, &sb_bin),
+        core_version(&bin_dir, &xr_bin),
     );
     Ok(SystemInfo {
         app_version: display_version(env!("CARGO_PKG_VERSION")),

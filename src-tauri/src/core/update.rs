@@ -90,52 +90,154 @@ fn is_newer(latest: &str, current: &str) -> bool {
     false
 }
 
-// The setup has to match the architecture the app itself was built for, not the machine it
-// happens to be running on: a 32-bit install on a 64-bit machine is still a 32-bit install,
-// and handing it a 64-bit setup would only fail at install time. Names have varied across
-// releases ("Vxray_x64-setup.exe", "Vxray_x32-setup.exe"), so match by shape, preferring an
-// explicitly tagged setup and only then falling back to any setup / any exe.
-fn arch_tag() -> &'static str {
-    if cfg!(target_os = "windows") {
-        if cfg!(target_arch = "x86_64") { "x64" } else { "x32" }
-    } else if cfg!(target_os = "linux") {
-        if cfg!(target_arch = "x86_64") { "amd64" } else { "i386" }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchFamily {
+    X64,
+    X32,
+    Arm64,
+    Universal,
+}
+
+fn target_arch_family(arch: &str) -> Option<ArchFamily> {
+    match arch.to_ascii_lowercase().as_str() {
+        "x86_64" | "amd64" | "x64" => Some(ArchFamily::X64),
+        "x86" | "i686" | "i386" | "x32" => Some(ArchFamily::X32),
+        "aarch64" | "arm64" => Some(ArchFamily::Arm64),
+        _ => None,
+    }
+}
+
+fn name_tokens(name: &str) -> Vec<String> {
+    let norm = name
+        .to_ascii_lowercase()
+        .replace("x86_64", "x8664")
+        .replace("x86-64", "x8664")
+        .replace("win32", "x32")
+        .replace("win64", "x64");
+    norm.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_string())
+        .collect()
+}
+
+fn detect_asset_arch(tokens: &[String]) -> Option<ArchFamily> {
+    if tokens.iter().any(|t| matches!(t.as_str(), "x64" | "amd64" | "x8664")) {
+        Some(ArchFamily::X64)
+    } else if tokens
+        .iter()
+        .any(|t| matches!(t.as_str(), "x32" | "x86" | "i686" | "i386" | "ia32"))
+    {
+        Some(ArchFamily::X32)
+    } else if tokens.iter().any(|t| matches!(t.as_str(), "arm64" | "aarch64")) {
+        Some(ArchFamily::Arm64)
+    } else if tokens.iter().any(|t| t == "universal") {
+        Some(ArchFamily::Universal)
     } else {
-        "x64"
+        None
+    }
+}
+
+fn pick_asset_for<'a>(
+    assets: &'a [GhAsset],
+    os: &str,
+    arch: &str,
+    prefer_appimage: bool,
+    is_debian: bool,
+) -> Option<&'a GhAsset> {
+    let target_arch = target_arch_family(arch);
+    let parsed: Vec<(&GhAsset, String, Vec<String>, Option<ArchFamily>)> = assets
+        .iter()
+        .map(|a| {
+            let low = a.name.to_ascii_lowercase();
+            let toks = name_tokens(&low);
+            let a_arch = detect_asset_arch(&toks);
+            (a, low, toks, a_arch)
+        })
+        .collect();
+
+    let is_exact_arch = |a_arch: Option<ArchFamily>| target_arch.is_some() && a_arch == target_arch;
+    let is_untagged = |a_arch: Option<ArchFamily>| a_arch.is_none();
+    let is_universal = |a_arch: Option<ArchFamily>| a_arch == Some(ArchFamily::Universal);
+    let has_tok = |toks: &[String], needle: &str| toks.iter().any(|t| t == needle);
+
+    match os {
+        "windows" => {
+            let non_portable_exe = |low: &str, toks: &[String]| {
+                low.ends_with(".exe") && !has_tok(toks, "portable")
+            };
+            let tiers: [&dyn Fn(&str, &[String], Option<ArchFamily>) -> bool; 6] = [
+                &|low, toks, a| low.ends_with(".exe") && has_tok(toks, "setup") && is_exact_arch(a),
+                &|low, _toks, a| low.ends_with(".msi") && is_exact_arch(a),
+                &|low, toks, a| non_portable_exe(low, toks) && is_exact_arch(a),
+                &|low, toks, a| low.ends_with(".exe") && has_tok(toks, "setup") && is_untagged(a),
+                &|low, _toks, a| low.ends_with(".msi") && is_untagged(a),
+                &|low, toks, a| non_portable_exe(low, toks) && is_untagged(a),
+            ];
+            for pred in tiers {
+                if let Some((a, _, _, _)) = parsed.iter().find(|(_, l, t, arch)| pred(l, t, *arch)) {
+                    return Some(a);
+                }
+            }
+            None
+        }
+        "macos" => {
+            let is_archive = |low: &str| low.ends_with(".app.tar.gz") || low.ends_with(".tar.gz") || low.ends_with(".zip");
+            let tiers: [&dyn Fn(&str, &[String], Option<ArchFamily>) -> bool; 9] = [
+                &|low, _t, a| low.ends_with(".dmg") && is_exact_arch(a),
+                &|low, _t, a| low.ends_with(".dmg") && is_universal(a),
+                &|low, _t, a| low.ends_with(".dmg") && is_untagged(a),
+                &|low, _t, a| low.ends_with(".pkg") && is_exact_arch(a),
+                &|low, _t, a| low.ends_with(".pkg") && is_universal(a),
+                &|low, _t, a| low.ends_with(".pkg") && is_untagged(a),
+                &|low, _t, a| is_archive(low) && is_exact_arch(a),
+                &|low, _t, a| is_archive(low) && is_universal(a),
+                &|low, _t, a| is_archive(low) && is_untagged(a),
+            ];
+            for pred in tiers {
+                if let Some((a, _, _, _)) = parsed.iter().find(|(_, l, t, arch)| pred(l, t, *arch)) {
+                    return Some(a);
+                }
+            }
+            None
+        }
+        _ => {
+            // Linux: match running packaging format (AppImage vs .deb) without ever crossing architectures.
+            let prefer_deb = !prefer_appimage && is_debian;
+            let tiers: [&dyn Fn(&str, &[String], Option<ArchFamily>) -> bool; 4] = if prefer_deb {
+                [
+                    &|low, _t, a| low.ends_with(".deb") && is_exact_arch(a),
+                    &|low, _t, a| low.ends_with(".deb") && is_untagged(a),
+                    &|low, _t, a| low.ends_with(".appimage") && is_exact_arch(a),
+                    &|low, _t, a| low.ends_with(".appimage") && is_untagged(a),
+                ]
+            } else {
+                [
+                    &|low, _t, a| low.ends_with(".appimage") && is_exact_arch(a),
+                    &|low, _t, a| low.ends_with(".appimage") && is_untagged(a),
+                    &|low, _t, a| low.ends_with(".deb") && is_exact_arch(a),
+                    &|low, _t, a| low.ends_with(".deb") && is_untagged(a),
+                ]
+            };
+            for pred in tiers {
+                if let Some((a, _, _, _)) = parsed.iter().find(|(_, l, t, arch)| pred(l, t, *arch)) {
+                    return Some(a);
+                }
+            }
+            None
+        }
     }
 }
 
 fn pick_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
-    let lower = |a: &GhAsset| a.name.to_lowercase();
-    let tag = arch_tag();
-    if cfg!(target_os = "windows") {
-        assets
-            .iter()
-            .find(|a| lower(a).contains("setup") && lower(a).contains(tag))
-            .or_else(|| assets.iter().find(|a| lower(a).contains("setup")))
-            .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| lower(a).ends_with(".exe") && !lower(a).contains("portable"))
-            })
-    } else {
-        let prefer_appimage = std::env::var_os("APPIMAGE").is_some();
-        if prefer_appimage {
-            assets
-                .iter()
-                .find(|a| lower(a).ends_with(".appimage") && lower(a).contains(tag))
-                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".appimage")))
-                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".deb") && lower(a).contains(tag)))
-                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".deb")))
-        } else {
-            assets
-                .iter()
-                .find(|a| lower(a).ends_with(".deb") && lower(a).contains(tag))
-                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".deb")))
-                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".appimage") && lower(a).contains(tag)))
-                .or_else(|| assets.iter().find(|a| lower(a).ends_with(".appimage")))
-        }
-    }
+    let prefer_appimage = std::env::var_os("APPIMAGE").is_some();
+    let is_debian = cfg!(target_os = "linux") && std::path::Path::new("/etc/debian_version").exists();
+    pick_asset_for(
+        assets,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        prefer_appimage,
+        is_debian,
+    )
 }
 
 #[cfg(test)]
@@ -178,40 +280,111 @@ mod tests {
 
     #[test]
     fn prefers_a_setup_tagged_for_the_running_architecture() {
-        let tag = super::arch_tag();
         let assets = [
             GhAsset { name: "Vxray_portable.zip".into(), browser_download_url: "a".into(), size: 1 },
             GhAsset { name: "Vxray_setup.exe".into(), browser_download_url: "b".into(), size: 2 },
-            GhAsset { name: "Vxray_x64-setup.exe".into(), browser_download_url: "c".into(), size: 3 },
-            GhAsset { name: "Vxray_x32-setup.exe".into(), browser_download_url: "d".into(), size: 4 },
+            GhAsset { name: "Vxray-2.2_x64-setup.exe".into(), browser_download_url: "c".into(), size: 3 },
+            GhAsset { name: "Vxray-2.2_x32-setup.exe".into(), browser_download_url: "d".into(), size: 4 },
+            GhAsset { name: "Vxray_2.2_amd64.AppImage".into(), browser_download_url: "e".into(), size: 5 },
+            GhAsset { name: "Vxray_2.2_amd64.deb".into(), browser_download_url: "f".into(), size: 6 },
+            GhAsset { name: "Vxray_2.2_aarch64.dmg".into(), browser_download_url: "g".into(), size: 7 },
+            GhAsset { name: "Vxray_2.2_x86_64.dmg".into(), browser_download_url: "h".into(), size: 8 },
         ];
-        // The release carries both builds; the one that matches this binary wins, and the other
-        // is not a substitute for it.
-        let expected = if tag == "x64" { "Vxray_x64-setup.exe" } else { "Vxray_x32-setup.exe" };
-        assert_eq!(pick_asset(&assets).unwrap().name, expected);
+        // Windows x64 vs x32 (must never pick wrong arch)
+        assert_eq!(pick_asset_for(&assets, "windows", "x86_64", false, false).unwrap().name, "Vxray-2.2_x64-setup.exe");
+        assert_eq!(pick_asset_for(&assets, "windows", "x86", false, false).unwrap().name, "Vxray-2.2_x32-setup.exe");
+        assert!(pick_asset_for(&assets, "windows", "aarch64", false, false).is_some()); // falls back to untagged Vxray_setup.exe
 
-        // A release that only ships one untagged setup still resolves -- there is nothing
-        // better to pick, so the tag must not turn a usable asset into none.
+        // Linux: AppImage runtime vs Debian native vs unsupported arch
+        assert_eq!(pick_asset_for(&assets, "linux", "x86_64", true, true).unwrap().name, "Vxray_2.2_amd64.AppImage");
+        assert_eq!(pick_asset_for(&assets, "linux", "x86_64", false, true).unwrap().name, "Vxray_2.2_amd64.deb");
+        assert_eq!(pick_asset_for(&assets, "linux", "x86_64", false, false).unwrap().name, "Vxray_2.2_amd64.AppImage");
+        assert!(pick_asset_for(&assets, "linux", "aarch64", false, false).is_none());
+
+        // macOS: Apple Silicon vs Intel x86_64 (x86_64 must NOT mis-match x86/x32!)
+        assert_eq!(pick_asset_for(&assets, "macos", "aarch64", false, false).unwrap().name, "Vxray_2.2_aarch64.dmg");
+        assert_eq!(pick_asset_for(&assets, "macos", "x86_64", false, false).unwrap().name, "Vxray_2.2_x86_64.dmg");
+
+        // Universal macOS fallback
+        let uni = [GhAsset { name: "Vxray_2.2_universal.dmg".into(), browser_download_url: "u".into(), size: 9 }];
+        assert_eq!(pick_asset_for(&uni, "macos", "aarch64", false, false).unwrap().name, "Vxray_2.2_universal.dmg");
+
+        // Untagged Windows fallback
         let fallback = [GhAsset { name: "Vxray_setup.exe".into(), browser_download_url: "b".into(), size: 2 }];
-        assert_eq!(pick_asset(&fallback).unwrap().name, "Vxray_setup.exe");
+        assert_eq!(pick_asset_for(&fallback, "windows", "x86_64", false, false).unwrap().name, "Vxray_setup.exe");
     }
 }
 
-fn build_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+fn local_proxy_alive() -> bool {
+    let addr: std::net::SocketAddr = "127.0.0.1:2080".parse().unwrap();
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
+}
+
+fn build_api_client(use_local_proxy: bool) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        // Never route the updater through the proxy this app installs: if the core died
-        // while ProxyEnable is still set, the release check and the installer download
-        // would both be sent at a closed 127.0.0.1:2080 and the user could not fetch the
-        // fix from the very tab meant to report it.
-        .no_proxy()
-        // A blackholed network never resets a TCP handshake, so the connect stage alone can eat
-        // the whole budget. Failing the connect early keeps the spinner honest about being
-        // broken rather than just slow.
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(25));
+    if use_local_proxy {
+        let proxy = reqwest::Proxy::all("http://127.0.0.1:2080").map_err(|e| e.to_string())?;
+        builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+fn build_download_client(use_local_proxy: bool) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(45));
+    if use_local_proxy {
+        let proxy = reqwest::Proxy::all("http://127.0.0.1:2080").map_err(|e| e.to_string())?;
+        builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+async fn fetch_release_json(api_url: &str) -> Result<Option<GhRelease>, String> {
+    let try_once = |use_proxy: bool| {
+        let url = api_url.to_string();
+        async move {
+            let client = build_api_client(use_proxy)?;
+            let resp = client
+                .get(&url)
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                .send()
+                .await
+                .map_err(|e| format!("network error: {e}"))?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !resp.status().is_success() {
+                return Err(format!("GitHub returned HTTP {}", resp.status()));
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("network error: {e}"))?;
+            let rel: GhRelease = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("could not parse release: {e}"))?;
+            Ok(Some(rel))
+        }
+    };
+
+    match try_once(false).await {
+        Ok(res) => Ok(res),
+        Err(direct_err) => {
+            if local_proxy_alive() {
+                try_once(true).await.map_err(|_| direct_err)
+            } else {
+                Err(direct_err)
+            }
+        }
+    }
 }
 
 // The manifest must carry a three-part semver ("2.1.0") because that is what cargo and the
@@ -229,19 +402,9 @@ fn display_version(v: &str) -> String {
 
 #[tauri::command]
 pub async fn check_for_updates() -> Result<UpdateInfo, String> {
-    let client = build_client()?;
-    let resp = client
-        .get(LATEST_API)
-        .send()
-        .await
-        .map_err(|e| format!("network error: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub returned HTTP {}", resp.status()));
-    }
-    let rel: GhRelease = resp
-        .json()
-        .await
-        .map_err(|e| format!("could not parse release: {e}"))?;
+    let rel = fetch_release_json(LATEST_API)
+        .await?
+        .ok_or_else(|| "GitHub returned HTTP 404".to_string())?;
 
     let current = env!("CARGO_PKG_VERSION").to_string();
     let asset = pick_asset(&rel.assets);
@@ -270,30 +433,15 @@ pub async fn get_release_notes(version: String) -> Result<String, String> {
     if tag.is_empty() {
         return Err("no version given".into());
     }
-    let client = build_client()?;
     let url = format!(
         "https://api.github.com/repos/Official-V/Vxray/releases/tags/v{}",
         tag.trim_start_matches('v')
     );
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("network error: {e}"))?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        // A build that has not been published yet has no notes to show. This is a normal
-        // state, not a failure -- report it as empty so the UI can drop the button instead
-        // of explaining a 404 to a user who never asked for a URL.
-        return Ok(String::new());
+    match fetch_release_json(&url).await? {
+        Some(rel) => Ok(rel.body.unwrap_or_default()),
+        // A build that has not been published yet has no notes to show.
+        None => Ok(String::new()),
     }
-    if !resp.status().is_success() {
-        return Err(format!("GitHub returned HTTP {}", resp.status()));
-    }
-    let rel: GhRelease = resp
-        .json()
-        .await
-        .map_err(|e| format!("could not parse release: {e}"))?;
-    Ok(rel.body.unwrap_or_default())
 }
 
 // Where a finished download lands. A dedicated folder keeps it out of the root of %TEMP%
@@ -314,72 +462,159 @@ pub fn cleanup_old_installer() {
     let _ = std::fs::create_dir_all(&dir);
 }
 
+fn parse_content_range_total(header_val: Option<&reqwest::header::HeaderValue>) -> Option<u64> {
+    let s = header_val?.to_str().ok()?;
+    let (_, total_str) = s.rsplit_once('/')?;
+    total_str.trim().parse::<u64>().ok()
+}
+
 #[tauri::command]
 pub async fn download_update(app: AppHandle, url: String) -> Result<String, String> {
     if url.is_empty() {
         return Err("no download URL for this release".into());
     }
-    let name = url.rsplit('/').next().unwrap_or("vxray-setup.exe");
-    let dest = update_temp_dir().join(name);
+    let raw_name = url.rsplit('/').next().unwrap_or("vxray-installer");
+    let clean_name = raw_name
+        .split(['?', '#'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("vxray-installer");
+    let dest = update_temp_dir().join(clean_name);
     if dest.exists() {
         let _ = std::fs::remove_file(&dest);
     }
 
-    let client = build_client()?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("network error: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("download failed: HTTP {}", resp.status()));
-    }
-    let total = resp.content_length().unwrap_or(0);
-
-    // Stream to disk so a 40MB installer never sits whole in memory, reporting each
-    // percent crossed. Throttling on the percent keeps a fast link from flooding the
-    // webview with an event per 8KB chunk.
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
-    let mut file = tokio::fs::File::create(&dest)
-        .await
-        .map_err(|e| format!("cannot write to temp folder: {e}"))?;
-    let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
+    let mut total: u64 = 0;
     let mut last_percent: u64 = 0;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("download interrupted: {e}"))?;
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("disk write failed: {e}"))?;
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        let percent = if total > 0 {
-            downloaded.min(total) * 100 / total
-        } else {
-            0
-        };
-        if percent != last_percent || total == 0 {
-            last_percent = percent;
-            let _ = app.emit(
-                "update-download-progress",
-                DownloadProgress {
-                    downloaded,
-                    total,
-                    percent,
-                },
-            );
+    let mut use_proxy = false;
+    let mut last_err = String::new();
+
+    for attempt in 0..4 {
+        let client = build_download_client(use_proxy)?;
+        let mut req = client
+            .get(&url)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if downloaded > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={}-", downloaded));
         }
-    }
-    file.flush().await.map_err(|e| e.to_string())?;
 
-    // A file smaller than the announced payload was truncated mid-transfer.
-    if total > 0 && downloaded < total {
-        let _ = std::fs::remove_file(&dest);
-        return Err("download incomplete".into());
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("network error: {e}");
+                if !use_proxy && local_proxy_alive() {
+                    use_proxy = true;
+                } else if use_proxy && attempt >= 1 {
+                    use_proxy = false;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                continue;
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && downloaded > 0 {
+            // Reset partial offset if server rejects range
+            downloaded = 0;
+            let _ = std::fs::remove_file(&dest);
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("download failed: HTTP {}", status));
+        }
+
+        let is_partial = status == reqwest::StatusCode::PARTIAL_CONTENT && downloaded > 0;
+        if is_partial {
+            if let Some(cr_total) =
+                parse_content_range_total(resp.headers().get(reqwest::header::CONTENT_RANGE))
+            {
+                total = cr_total;
+            } else if total == 0 {
+                total = downloaded.saturating_add(resp.content_length().unwrap_or(0));
+            }
+        } else {
+            downloaded = 0;
+            total = resp.content_length().unwrap_or(0);
+        }
+
+        let mut file = if is_partial {
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&dest)
+                .await
+                .map_err(|e| format!("cannot write to temp folder: {e}"))?
+        } else {
+            tokio::fs::File::create(&dest)
+                .await
+                .map_err(|e| format!("cannot write to temp folder: {e}"))?
+        };
+
+        let mut stream = resp.bytes_stream();
+        let mut stream_err: Option<String> = None;
+        while let Some(chunk_res) = stream.next().await {
+            match chunk_res {
+                Ok(chunk) => {
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|e| format!("disk write failed: {e}"))?;
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    let percent = if total > 0 {
+                        downloaded.min(total) * 100 / total
+                    } else {
+                        0
+                    };
+                    if percent != last_percent || total == 0 {
+                        last_percent = percent;
+                        let _ = app.emit(
+                            "update-download-progress",
+                            DownloadProgress {
+                                downloaded,
+                                total,
+                                percent,
+                            },
+                        );
+                    }
+                }
+                Err(e) => {
+                    stream_err = Some(format!("download interrupted: {e}"));
+                    break;
+                }
+            }
+        }
+
+        file.flush().await.map_err(|e| e.to_string())?;
+
+        if let Some(err) = stream_err {
+            last_err = err;
+            if !use_proxy && local_proxy_alive() {
+                use_proxy = true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            continue;
+        }
+
+        if total == 0 || downloaded >= total {
+            return Ok(dest.to_string_lossy().into_owned());
+        }
+
+        last_err = "download incomplete".to_string();
+        if !use_proxy && local_proxy_alive() {
+            use_proxy = true;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
-    Ok(dest.to_string_lossy().into_owned())
+    let _ = std::fs::remove_file(&dest);
+    Err(if last_err.is_empty() {
+        "download failed".to_string()
+    } else {
+        last_err
+    })
 }
 
 // Launch the installer and get out of its way. This is the "restart" half of the update:
@@ -519,6 +754,16 @@ pub async fn install_update(
         }
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let path_lower = installer.to_string_lossy().to_ascii_lowercase();
+        if path_lower.ends_with(".dmg") || path_lower.ends_with(".pkg") {
+            let _ = std::process::Command::new("open").arg(installer).spawn();
+        } else {
+            let _ = std::process::Command::new("open").arg("-R").arg(installer).spawn();
+        }
+    }
+
     // Give the shell a beat to spawn the installer, then quit so it can write over us.
     std::thread::sleep(Duration::from_millis(600));
     std::process::exit(0);
@@ -645,7 +890,23 @@ fn os_name() -> String {
     s
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn os_name() -> String {
+    if let Ok(out) = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+    {
+        if out.status.success() {
+            let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !ver.is_empty() {
+                return format!("macOS {ver}");
+            }
+        }
+    }
+    "macOS".to_string()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn os_name() -> String {
     if let Ok(content) = std::fs::read_to_string("/etc/os-release") {
         for line in content.lines() {
@@ -751,7 +1012,12 @@ pub fn open_external_url(url: String) -> Result<(), String> {
         }
         return Ok(());
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&url).spawn();
+        return Ok(());
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
         return Ok(());

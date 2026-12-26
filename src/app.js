@@ -398,6 +398,15 @@ async function initApp() {
     log(t('log.core_died'));
   }).catch(e => console.error('could not subscribe to core-died:', e));
 
+  // Stream per-server latency results into the active group as soon as each probe finishes,
+  // instead of waiting for every dead/slow server to time out before updating the UI.
+  window.__TAURI__.event.listen('latency-result', (event) => {
+    const payload = event && event.payload;
+    if (!payload || payload.runId !== activePingRunId || !activePingGroupKey) return;
+    activePingAnswered.add(payload.link);
+    updateGroupLatencyUi(activePingGroupKey, payload.link, payload.latency);
+  }).catch(e => console.error('could not subscribe to latency-result:', e));
+
   // Global drag handling to absolutely prevent the "not allowed" cross cursor anywhere in the window
   document.addEventListener('dragenter', (e) => {
     if (isDraggingGroup || isDraggingServer) {
@@ -707,36 +716,14 @@ async function refreshServerList() {
       // Hover-visible ping button on the header (available for both manual & subscription groups)
       const hoverPingBtn = document.createElement('button');
       hoverPingBtn.className = 'group-action-btn ping-all-btn';
-      hoverPingBtn.title = t('group.test_latency');
-      hoverPingBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>';
-      let groupPingActive = false;
-      hoverPingBtn.addEventListener('click', async (e) => {
+      setGroupPingBtnVisual(hoverPingBtn, activePingGroupKey === groupKey);
+      hoverPingBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (groupPingActive) {
-          // Stop
-          shouldStopTesting = true;
-          invoke('cancel_latency_tests').catch(()=>{});
-          hoverPingBtn.title = t('group.test_latency');
-          hoverPingBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>';
-          groupPingActive = false;
-          
-          const gEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
-          if (gEl) {
-            gEl.querySelectorAll('.server-latency').forEach(latEl => {
-              if (isElementLoading(latEl) || latEl.textContent === '...' || latEl.textContent === 'Testing...') {
-                updateLatencyDisplay(latEl, '');
-              }
-            });
-          }
+        if (activePingGroupKey === groupKey) {
+          stopActiveGroupPing();
           return;
         }
-        groupPingActive = true;
-        hoverPingBtn.title = t('group.stop');
-        hoverPingBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12"></rect></svg>';
-        await pingGroup(groupKey);
-        hoverPingBtn.title = t('group.test_latency');
-        hoverPingBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>';
-        groupPingActive = false;
+        pingGroup(groupKey);
       });
 
       const optionsBtn = document.createElement('button');
@@ -2214,11 +2201,55 @@ function createGlowLoaderMarkup() {
   return '<span class="latency-spinner-wrap" aria-hidden="true"><span class="latency-spinner-track"></span><span class="latency-spinner"></span></span>';
 }
 
+const GROUP_PING_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>';
+const GROUP_STOP_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12"></rect></svg>';
+
+let activePingRunId = 0;
+let activePingGroupKey = null;
+let activePingAnswered = new Set();
+
+function setGroupPingBtnVisual(btn, isActive) {
+  if (!btn) return;
+  btn.title = isActive ? t('group.stop') : t('group.test_latency');
+  btn.innerHTML = isActive ? GROUP_STOP_ICON_SVG : GROUP_PING_ICON_SVG;
+}
+
+function updateGroupPingBtnByKey(groupKey, isActive) {
+  if (!groupKey) return;
+  const gEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
+  if (!gEl) return;
+  setGroupPingBtnVisual(gEl.querySelector('.ping-all-btn'), isActive);
+}
+
+function clearLoadingSpinnersInGroup(groupKey, keepAnsweredSet = null) {
+  if (!groupKey) return;
+  const gEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
+  if (!gEl) return;
+  gEl.querySelectorAll('.server-item').forEach(item => {
+    if (keepAnsweredSet && keepAnsweredSet.has(item.dataset.link)) return;
+    const latEl = item.querySelector('.server-latency:not(.tcp)');
+    if (latEl && (isElementLoading(latEl) || latEl.textContent === '...' || latEl.textContent === 'Testing...')) {
+      updateLatencyDisplay(latEl, '', { animate: false });
+    }
+  });
+}
+
+function stopActiveGroupPing() {
+  const prevGroup = activePingGroupKey;
+  activePingRunId++;
+  activePingGroupKey = null;
+  activePingAnswered = new Set();
+  testingActive = false;
+  shouldStopTesting = true;
+  invoke('cancel_latency_tests').catch(() => {});
+  if (prevGroup) {
+    updateGroupPingBtnByKey(prevGroup, false);
+    clearLoadingSpinnersInGroup(prevGroup, null);
+  }
+}
+
 async function pingSingleItem(link) {
-  // Allow concurrent single-server pings (don't block on testingActive)
-  // Only block if a full testAllLatency is in progress
-  if (testingActive) return;
-  await invoke('start_latency_tests').catch(() => {});
+  // Single-server pings run on isolated OS-allocated ports and are independent of group tests.
   updateLatencyUi(link, '__loading__');
 
   try {
@@ -2231,10 +2262,43 @@ async function pingSingleItem(link) {
   }
 }
 
+function updateGroupLatencyUi(groupKey, link, latency) {
+  const gEl = groupKey
+    ? document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`)
+    : null;
+  if (!gEl) {
+    updateLatencyUi(link, latency);
+    return;
+  }
+  let matched = false;
+  gEl.querySelectorAll('.server-item').forEach(item => {
+    if (item.dataset.link !== link) return;
+    const latEl = item.querySelector('.server-latency:not(.tcp)');
+    if (latEl) {
+      updateLatencyDisplay(latEl, latency, { animate: true });
+      matched = true;
+    }
+  });
+  if (!matched) {
+    updateLatencyUi(link, latency);
+  }
+}
+
 function updateLatencyUi(link, latency) {
-  const hash = hashCode(link);
-  const el = document.getElementById(`latency-${hash}`);
-  if (el) updateLatencyDisplay(el, latency, { animate: true });
+  let matched = false;
+  document.querySelectorAll('.server-item').forEach(item => {
+    if (item.dataset.link !== link) return;
+    const latEl = item.querySelector('.server-latency:not(.tcp)');
+    if (latEl) {
+      updateLatencyDisplay(latEl, latency, { animate: true });
+      matched = true;
+    }
+  });
+  if (!matched) {
+    const hash = hashCode(link);
+    const el = document.getElementById(`latency-${hash}`);
+    if (el) updateLatencyDisplay(el, latency, { animate: true });
+  }
 }
 
 function updateLatencyDisplay(el, latency, opts = {}) {
@@ -2450,13 +2514,14 @@ async function updateSingleSubscription(groupKey) {
 }
 
 async function pingGroup(groupKey) {
-  if (testingActive) return;
-  testingActive = true;
-  shouldStopTesting = false;
-  await invoke('start_latency_tests').catch(()=>{});
+  // If another group test is currently running, cleanly cancel it first so switching
+  // groups or restarting immediately after Stop never locks up or hangs.
+  if (activePingGroupKey !== null) {
+    stopActiveGroupPing();
+  }
 
   const groupEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
-  if (!groupEl) { testingActive = false; return; }
+  if (!groupEl) return;
 
   // Expand if collapsed
   if (groupEl.classList.contains('collapsed')) {
@@ -2468,39 +2533,47 @@ async function pingGroup(groupKey) {
   const links = [];
   items.forEach(item => {
     links.push(item.dataset.link);
-    const latEl = item.querySelector('.server-latency');
+    const latEl = item.querySelector('.server-latency:not(.tcp)');
     if (latEl) updateLatencyDisplay(latEl, '__loading__', { animate: true });
   });
 
-  const answered = new Set();
-  try {
-    const results = await invoke('test_all_latency', { links });
-    const parsed = typeof results === 'string' ? JSON.parse(results) : results;
+  if (links.length === 0) return;
 
+  const runId = ++activePingRunId;
+  activePingGroupKey = groupKey;
+  activePingAnswered = new Set();
+  testingActive = true;
+  shouldStopTesting = false;
+  updateGroupPingBtnByKey(groupKey, true);
+
+  try {
+    const results = await invoke('test_all_latency', { links, runId });
+    if (runId !== activePingRunId) return; // Cancelled or superseded while in flight
+
+    const parsed = typeof results === 'string' ? JSON.parse(results) : results;
     for (const [link, latency] of Object.entries(parsed)) {
-      answered.add(link);
-      updateLatencyUi(link, latency);
+      if (!activePingAnswered.has(link)) {
+        activePingAnswered.add(link);
+        updateGroupLatencyUi(groupKey, link, latency);
+      }
     }
   } catch (e) {
-    if (!shouldStopTesting) {
-      links.forEach(link => {
-        answered.add(link);
-        updateLatencyUi(link, -1);
-      });
+    if (runId !== activePingRunId) return;
+    links.forEach(link => {
+      if (!activePingAnswered.has(link)) {
+        activePingAnswered.add(link);
+        updateGroupLatencyUi(groupKey, link, -1);
+      }
+    });
+  } finally {
+    if (runId === activePingRunId) {
+      clearLoadingSpinnersInGroup(groupKey, activePingAnswered);
+      updateGroupPingBtnByKey(groupKey, false);
+      activePingGroupKey = null;
+      testingActive = false;
+      shouldStopTesting = false;
     }
   }
-
-  // Only clear chips that truly received no answer from the backend.
-  items.forEach(item => {
-    if (answered.has(item.dataset.link)) return;
-    const latEl = item.querySelector('.server-latency');
-    if (latEl && isElementLoading(latEl)) {
-      updateLatencyDisplay(latEl, '', { animate: false });
-    }
-  });
-
-  testingActive = false;
-  shouldStopTesting = false;
 }
 
 // Reachability of every server in a group, measured by a raw TCP connect. Deliberately touches

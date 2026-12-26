@@ -2113,6 +2113,13 @@ pub fn tracker_config(port: u16) -> Value {
     })
 }
 
+pub fn link_supported_by_xray(proxy: &Value) -> bool {
+    matches!(
+        proxy.get("type").and_then(|t| t.as_str()),
+        Some("vless") | Some("vmess") | Some("trojan")
+    )
+}
+
 pub fn link_transport_requires_xray(proxy: &Value) -> bool {
     // 1. VLESS post-quantum or custom encryption (e.g. mlkem768x25519plus...) is Xray-only
     if let Some(enc) = proxy.get("encryption").and_then(|e| e.as_str()) {
@@ -2128,7 +2135,8 @@ pub fn link_transport_requires_xray(proxy: &Value) -> bool {
             return true;
         }
     }
-    // 3. Xray-only TLS certificate pinning / verifyPeerCertByName (pcs / pinSHA256 / vcn)
+    // 3. Xray-only TLS features & modern Reality (sing-box 1.10-alpha fails Xray 25/26 Reality
+    //    verification while bundled Xray 26.3.27 handles Reality natively, matching V2RayN)
     if let Some(tls) = proxy.get("tls") {
         let has_pin = tls
             .get("pinned_cert_sha256")
@@ -2140,7 +2148,13 @@ pub fn link_transport_requires_xray(proxy: &Value) -> bool {
             .and_then(|v| v.as_str())
             .map(|s| !s.is_empty())
             .unwrap_or(false);
-        if has_pin || has_vcn {
+        let is_reality = tls
+            .get("reality")
+            .and_then(|r| r.get("enabled"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+            && link_supported_by_xray(proxy);
+        if has_pin || has_vcn || is_reality {
             return true;
         }
     }
@@ -2766,6 +2780,15 @@ pub fn generate_tun_config(
 }
 
 pub fn generate_mass_test_config(links: Vec<String>, start_port: u16) -> Value {
+    let entries: Vec<(String, u16)> = links
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| (l, start_port.saturating_add(i as u16)))
+        .collect();
+    generate_mass_test_config_with_ports(&entries)
+}
+
+pub fn generate_mass_test_config_with_ports(entries: &[(String, u16)]) -> Value {
     let mut inbounds = vec![];
     let mut outbounds = vec![
         json!({"type": "direct", "tag": "direct"}),
@@ -2774,18 +2797,17 @@ pub fn generate_mass_test_config(links: Vec<String>, start_port: u16) -> Value {
     ];
     let mut rules = vec![json!({"protocol": "dns", "outbound": "dns-out"})];
 
-    for (i, link) in links.iter().enumerate() {
+    for (i, (link, port)) in entries.iter().enumerate() {
         let tag = format!("proxy-{}", i);
         if let Some(mut proxy) = parse_link(link).map(clean_singbox_proxy) {
             proxy["tag"] = json!(tag.clone());
             outbounds.push(proxy);
 
-            let port = start_port + (i as u16);
             inbounds.push(json!({
                 "type": "mixed",
                 "tag": format!("in-{}", i),
                 "listen": "127.0.0.1",
-                "listen_port": port
+                "listen_port": *port
             }));
 
             rules.push(json!({
@@ -2809,7 +2831,8 @@ pub fn generate_mass_test_config(links: Vec<String>, start_port: u16) -> Value {
         "outbounds": outbounds,
         "route": {
             "rules": rules,
-            "auto_detect_interface": true
+            "auto_detect_interface": true,
+            "final": "direct"
         }
     })
 }
@@ -3029,16 +3052,14 @@ fn build_xray_proxy_outbound(
                 tls_settings["fingerprint"] =
                     utls.get("fingerprint").unwrap_or(&json!("chrome")).clone();
             }
-            let mut has_pin = false;
             if let Some(pin) = tls.get("pinned_cert_sha256").and_then(|v| v.as_str()) {
                 if !pin.is_empty() {
                     tls_settings["pinnedPeerCertSha256"] = json!(pin);
-                    has_pin = true;
                 }
             }
-            if !has_pin && tls.get("insecure").and_then(|v| v.as_bool()).unwrap_or(false) {
-                tls_settings["allowInsecure"] = json!(true);
-            }
+            // Note: Xray 26.3.27 removed `allowInsecure` outright and refuses to load any config
+            // containing it ("The feature allowInsecure has been removed and migrated to
+            // pinnedPeerCertSha256"), so we must never emit `allowInsecure` for Xray.
             if let Some(vcn) = tls.get("verify_peer_cert_by_name").and_then(|v| v.as_str()) {
                 if !vcn.is_empty() {
                     tls_settings["verifyPeerCertByName"] = json!(vcn);
@@ -3120,6 +3141,15 @@ fn build_xray_proxy_outbound(
 /// servers in a group can be latency-tested concurrently inside one Xray process with physical
 /// NIC binding and fast local LAN DNS.
 pub fn generate_mass_xray_test_config(links: Vec<String>, start_port: u16) -> Value {
+    let entries: Vec<(String, u16)> = links
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| (l, start_port.saturating_add(i as u16)))
+        .collect();
+    generate_mass_xray_test_config_with_ports(&entries)
+}
+
+pub fn generate_mass_xray_test_config_with_ports(entries: &[(String, u16)]) -> Value {
     let net_info = get_physical_network_info();
     let physical_iface = net_info.as_ref().map(|n| n.interface_alias.as_str());
     let local_dns = net_info
@@ -3127,21 +3157,33 @@ pub fn generate_mass_xray_test_config(links: Vec<String>, start_port: u16) -> Va
         .and_then(|n| n.gateway_ip.clone())
         .unwrap_or_else(|| "8.8.8.8".to_string());
 
+    // Place a direct (freedom) outbound FIRST so Xray's internal DNS resolver sends UDP/53
+    // queries directly out the physical NIC rather than routing them through `proxy-0`
+    // (which causes an infinite DNS loop or total failure when `proxy-0` is a domain or dead).
+    let direct_outbound = if let Some(iface) = physical_iface {
+        json!({
+            "protocol": "freedom",
+            "tag": "direct",
+            "streamSettings": { "sockopt": { "interface": iface } }
+        })
+    } else {
+        json!({"protocol": "freedom", "tag": "direct"})
+    };
+
     let mut inbounds = vec![];
-    let mut outbounds = vec![];
+    let mut outbounds = vec![direct_outbound];
     let mut rules = vec![];
 
-    for (i, link) in links.iter().enumerate() {
+    for (i, (link, port)) in entries.iter().enumerate() {
         let tag = format!("proxy-{}", i);
         if let Some((outbound, _)) =
             build_xray_proxy_outbound(link, &tag, false, false, physical_iface)
         {
-            let port = start_port + (i as u16);
             let in_tag = format!("in-{}", i);
             inbounds.push(json!({
                 "tag": in_tag,
                 "listen": "127.0.0.1",
-                "port": port,
+                "port": *port,
                 "protocol": "http",
                 "settings": { "allowTransparent": false }
             }));
@@ -3157,6 +3199,9 @@ pub fn generate_mass_xray_test_config(links: Vec<String>, start_port: u16) -> Va
     let mut dns_servers = vec![local_dns.clone()];
     if local_dns != "8.8.8.8" {
         dns_servers.push("8.8.8.8".to_string());
+    }
+    if local_dns != "1.1.1.1" {
+        dns_servers.push("1.1.1.1".to_string());
     }
 
     json!({
@@ -3399,13 +3444,19 @@ mod tests {
         assert_eq!(sb_mass["dns"]["strategy"], "ipv4_only");
         assert_eq!(sb_mass["inbounds"].as_array().unwrap().len(), 2);
 
-        // Mass Xray test config must bundle Reality+MLKEM and XHTTP+pcs cleanly with UseIPv4 DNS
+        // Mass Xray test config must place a direct (freedom) outbound FIRST so internal DNS
+        // never loops through proxy-0, and bundle Reality+MLKEM and XHTTP+pcs cleanly.
         let reality_link = "vless://e0de3e8d-2739-45dc-b724-662035796f23@LAST.kimjo.ir:45179?encryption=mlkem768x25519plus.native.0rtt.mQv1XlozzcwLsVa5Y_cgPD2M-U0CgRI550C_ehZkXjw&security=reality&type=tcp&headerType=none&flow=xtls-rprx-vision&sni=www.hetzner.com&fp=chrome&pbk=egZynJAwPTXhxzAxwOrI8ok6mpHQUWM2HwoC_R3EuiM&sid=e3a14fe4867b06e5&spx=%2F#RO";
         let xr_mass = generate_mass_xray_test_config(vec![xhttp_link.to_string(), reality_link.to_string()], 26000);
         assert_eq!(xr_mass["dns"]["queryStrategy"], "UseIPv4");
         assert_eq!(xr_mass["inbounds"].as_array().unwrap().len(), 2);
-        assert_eq!(xr_mass["outbounds"][0]["streamSettings"]["tlsSettings"]["pinnedPeerCertSha256"], "CD6E838B9BFE31CAB8B3D5C858B0D6223FE84ECE236C1FDB281BE93C302E1E6E");
-        assert_eq!(xr_mass["outbounds"][1]["settings"]["vnext"][0]["users"][0]["flow"], "xtls-rprx-vision");
+        assert_eq!(xr_mass["outbounds"][0]["protocol"], "freedom");
+        assert_eq!(xr_mass["outbounds"][0]["tag"], "direct");
+        assert_eq!(xr_mass["outbounds"][1]["streamSettings"]["tlsSettings"]["pinnedPeerCertSha256"], "CD6E838B9BFE31CAB8B3D5C858B0D6223FE84ECE236C1FDB281BE93C302E1E6E");
+        assert_eq!(xr_mass["outbounds"][2]["settings"]["vnext"][0]["users"][0]["flow"], "xtls-rprx-vision");
+        // Plain Reality (encryption=none) also routes to Xray so modern Reality servers work
+        let plain_reality = "vless://e0de3e8d-2739-45dc-b724-662035796f23@PRESUSE.kimjo.ir:21760?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=www.hetzner.com&fp=chrome&pbk=egZynJAwPTXhxzAxwOrI8ok6mpHQUWM2HwoC_R3EuiM&sid=e3a14fe4867b06e5&spx=%2F#IT";
+        assert!(link_transport_requires_xray(&parse_link(plain_reality).expect("reality parses")));
     }
 
     #[cfg(target_os = "windows")]
@@ -3462,13 +3513,16 @@ mod tests {
         let parsed_tuic = parse_link("tuic://uuid:pass@tu.example.com:443?sni=#Tuic").expect("tuic parses");
         assert_eq!(parsed_tuic["tls"]["server_name"], "tu.example.com");
 
-        // 4. Unpinned VLESS TLS emits allowInsecure=true in Xray while pinned omits it,
-        //    and generate_single_test_config_with_core respects force_xray=true
+        // 4. Xray 26.3.27 removed `allowInsecure` (emitting it crashes core startup), so Xray TLS
+        //    configs must never contain `allowInsecure`, and generate_single_test_config_with_core
+        //    respects force_xray=true
         let unpinned_ws = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&path=%2Fws&sni=example.com#Unpinned";
         let (xr_unpinned, _) = generate_xray_config(unpinned_ws, 31000, None, false).expect("xray unpinned");
-        assert_eq!(
-            xr_unpinned["outbounds"][0]["streamSettings"]["tlsSettings"]["allowInsecure"],
-            true
+        assert!(
+            xr_unpinned["outbounds"][0]["streamSettings"]["tlsSettings"]
+                .get("allowInsecure")
+                .is_none(),
+            "Xray 26.3.27 rejects allowInsecure on config load"
         );
         let single_forced = generate_single_test_config_with_core(unpinned_ws, 30010, true);
         assert_eq!(single_forced["__core__"], "xray");

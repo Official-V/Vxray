@@ -16,17 +16,117 @@ fn sanitize_remote_dns(dns: &str) -> String {
     dns.to_string()
 }
 
-/// Sanitize local DNS: reject "local" (causes TUN DNS loop via svchost.exe interception).
-/// Prefers the active physical LAN gateway DNS (1ms, never throttled by ISP UDP-53 filtering
-/// and bypassed by LAN rules), falling back to 8.8.8.8.
-fn sanitize_local_dns(dns: &str) -> String {
-    let dns = dns.trim();
-    if dns.is_empty() || dns == "local" {
-        get_physical_gateway_for_dns().unwrap_or_else(|| "8.8.8.8".to_string())
+/// Well-known global public DNS IPs that must NOT be auto-bypassed as anti-sanction
+/// SNI-proxy targets (e.g. 1.1.1.1 is also used for Proxy-Only health checks).
+fn is_well_known_global_dns(ip: &str) -> bool {
+    matches!(
+        ip,
+        "1.1.1.1" | "1.0.0.1" | "8.8.8.8" | "8.8.4.4" | "9.9.9.9" | "149.112.112.112"
+    )
+}
+
+/// Extract a non-IP hostname from a DNS URL (e.g. `https://free.shecan.ir/dns-query` -> `free.shecan.ir`).
+fn extract_dns_host_if_domain(dns: &str) -> Option<String> {
+    let url = url::Url::parse(dns.trim()).ok()?;
+    let host = url.host_str()?;
+    if host.parse::<std::net::IpAddr>().is_err() && !host.is_empty() {
+        Some(host.to_string())
     } else {
-        dns.to_string()
+        None
     }
 }
+
+/// Format a DNS server string for Xray-core (`udp://1.2.3.4` -> `1.2.3.4`).
+fn format_dns_for_xray(dns: &str) -> String {
+    let trimmed = dns.trim();
+    if let Some(rest) = trimmed.strip_prefix("udp://") {
+        rest.trim_end_matches('/').to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Bootstrap DNS used solely for resolving the VPN server's own domain, DoH hostnames,
+/// and Windows NCSI. Prefers the active physical LAN gateway (1ms, never blocked by
+/// ISP UDP-53 filtering and independent of custom anti-sanction DNS), falling back to
+/// the physical adapter's DNS or 8.8.8.8.
+fn resolve_bootstrap_dns() -> String {
+    if let Some(info) = get_physical_network_info() {
+        if let Some(gw) = info.gateway_ip {
+            return gw;
+        }
+        if let Some(first_dns) = info.dns_servers.into_iter().next() {
+            return first_dns;
+        }
+    }
+    "8.8.8.8".to_string()
+}
+
+/// Resolve the user's Direct/Local DNS server list (in priority order).
+/// - When `raw_dns` is empty or `"local"` (the default), reads the actual DNS servers
+///   configured on the active physical Windows/OS network adapter (e.g. Shecan, Electro,
+///   Radar, 403, or DHCP/router DNS), falling back to the physical LAN gateway or 8.8.8.8.
+/// - When `raw_dns` is an explicit custom server (or comma/space-separated list), respects it.
+pub fn resolve_local_dns_servers(raw_dns: &str) -> Vec<String> {
+    let trimmed = raw_dns.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+        if let Some(info) = get_physical_network_info() {
+            if !info.dns_servers.is_empty() {
+                return info.dns_servers;
+            }
+            if let Some(gw) = info.gateway_ip {
+                return vec![gw];
+            }
+        }
+        return vec!["8.8.8.8".to_string()];
+    }
+
+    let mut out = Vec::new();
+    for token in trimmed.split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace()) {
+        let t = token.trim();
+        if !t.is_empty() && !t.eq_ignore_ascii_case("local") && !out.iter().any(|x| x == t) {
+            out.push(t.to_string());
+        }
+    }
+    if out.is_empty() {
+        resolve_local_dns_servers("local")
+    } else {
+        out
+    }
+}
+
+/// Collect `/32` CIDRs for custom non-private, non-global IPv4 DNS servers (such as
+/// anti-sanction DNS/SNI-proxy IPs). Routing these directly ensures even non-SNI traffic
+/// (raw UDP/TCP/ICMP) to an anti-sanction proxy IP returned by the user's PC DNS goes direct.
+fn collect_custom_local_dns_ipv4_cidrs(local_servers: &[String]) -> Vec<String> {
+    let mut cidrs = Vec::new();
+    for entry in local_servers {
+        let candidate = entry
+            .trim()
+            .strip_prefix("udp://")
+            .unwrap_or(entry.trim())
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if let Ok(ip) = candidate.parse::<std::net::Ipv4Addr>() {
+            let ip_str = ip.to_string();
+            if !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_link_local()
+                && !is_well_known_global_dns(&ip_str)
+            {
+                let cidr = format!("{}/32", ip_str);
+                if !cidrs.contains(&cidr) {
+                    cidrs.push(cidr);
+                }
+            }
+        }
+    }
+    cidrs
+}
+
 
 pub fn decode_base64_content(content: &str) -> String {
     let cleaned: String = content
@@ -216,6 +316,94 @@ fn parse_dns_a_response(buf: &[u8], expected_txid: u16) -> Option<String> {
 pub struct PhysicalNetworkInfo {
     pub interface_alias: String,
     pub gateway_ip: Option<String>,
+    pub dns_servers: Vec<String>,
+}
+
+fn is_usable_adapter_dns_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let oct = ip.octets();
+    // Skip unspecified, loopback (fails when bound to a physical NIC), APIPA link-local,
+    // and Vxray's own Wintun subnet (172.19.0.0/24).
+    !ip.is_unspecified()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !(oct[0] == 172 && oct[1] == 19 && oct[2] == 0)
+}
+
+#[cfg(target_os = "windows")]
+fn get_adapter_ipv4_dns_servers(target_luid_value: u64, target_if_index: u32) -> Vec<String> {
+    use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
+        GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    let flags = GAA_FLAG_SKIP_UNICAST
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+
+    let mut buf_len: u32 = 16384;
+    let mut buf: Vec<u64> = vec![0u64; (buf_len as usize + 7) / 8];
+
+    let mut ret = unsafe {
+        GetAdaptersAddresses(
+            AF_INET as u32,
+            flags,
+            std::ptr::null(),
+            buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+            &mut buf_len,
+        )
+    };
+    if ret == ERROR_BUFFER_OVERFLOW && buf_len > 0 && buf_len <= 1024 * 1024 {
+        buf = vec![0u64; (buf_len as usize + 7) / 8];
+        ret = unsafe {
+            GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut buf_len,
+            )
+        };
+    }
+    if ret != 0 {
+        return Vec::new();
+    }
+
+    let mut servers = Vec::new();
+    unsafe {
+        let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !cur.is_null() {
+            let luid_match = (*cur).Luid.Value == target_luid_value && target_luid_value != 0;
+            let idx_match = (*cur).Anonymous1.Anonymous.IfIndex == target_if_index
+                && target_if_index != 0;
+            if luid_match || idx_match {
+                let mut dns_ptr = (*cur).FirstDnsServerAddress;
+                while !dns_ptr.is_null() {
+                    let sa = (*dns_ptr).Address.lpSockaddr;
+                    let sa_len = (*dns_ptr).Address.iSockaddrLength as usize;
+                    if !sa.is_null()
+                        && sa_len >= std::mem::size_of::<SOCKADDR_IN>()
+                        && (*sa).sa_family == AF_INET as u16
+                    {
+                        let sin = &*(sa as *const SOCKADDR_IN);
+                        let ip = std::net::Ipv4Addr::from(sin.sin_addr.S_un.S_addr.to_ne_bytes());
+                        if is_usable_adapter_dns_ipv4(ip) {
+                            let s = ip.to_string();
+                            if !servers.contains(&s) {
+                                servers.push(s);
+                            }
+                        }
+                    }
+                    dns_ptr = (*dns_ptr).Next;
+                }
+                break;
+            }
+            cur = (*cur).Next;
+        }
+    }
+    servers
 }
 
 #[cfg(target_os = "windows")]
@@ -268,7 +456,7 @@ pub fn get_physical_network_info() -> Option<PhysicalNetworkInfo> {
         return None;
     }
 
-    let mut best: Option<(u8, u32, PhysicalNetworkInfo)> = None;
+    let mut best: Option<(u8, u32, u64, u32, PhysicalNetworkInfo)> = None;
     unsafe {
         let count = (*table_ptr).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
@@ -314,25 +502,56 @@ pub fn get_physical_network_info() -> Option<PhysicalNetworkInfo> {
             // then lowest route metric.
             let tier = if gw_opt.is_some() { 0u8 } else { 1u8 };
             let metric = row.Metric;
+            let luid_val = if_row.InterfaceLuid.Value;
+            let if_index = if_row.InterfaceIndex;
             let candidate = PhysicalNetworkInfo {
                 interface_alias: alias,
                 gateway_ip: gw_opt,
+                dns_servers: Vec::new(),
             };
             match &best {
-                Some((best_tier, best_metric, _))
+                Some((best_tier, best_metric, _, _, _))
                     if (tier, metric) >= (*best_tier, *best_metric) => {}
-                _ => best = Some((tier, metric, candidate)),
+                _ => best = Some((tier, metric, luid_val, if_index, candidate)),
             }
         }
         FreeMibTable(table_ptr as *const _);
     }
 
-    best.map(|(_, _, info)| info)
+    best.map(|(_, _, luid_val, if_index, mut info)| {
+        info.dns_servers = get_adapter_ipv4_dns_servers(luid_val, if_index);
+        info
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn get_physical_network_info() -> Option<PhysicalNetworkInfo> {
-    None
+    let content = std::fs::read_to_string("/etc/resolv.conf").ok()?;
+    let mut dns_servers = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("nameserver") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                if let Ok(ip) = tok.parse::<std::net::Ipv4Addr>() {
+                    if is_usable_adapter_dns_ipv4(ip) {
+                        let s = ip.to_string();
+                        if !dns_servers.contains(&s) {
+                            dns_servers.push(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if dns_servers.is_empty() {
+        None
+    } else {
+        Some(PhysicalNetworkInfo {
+            interface_alias: String::new(),
+            gateway_ip: None,
+            dns_servers,
+        })
+    }
 }
 
 fn get_physical_gateway_for_dns() -> Option<String> {
@@ -1887,6 +2106,93 @@ fn ad_domains() -> Vec<&'static str> {
 }
 
 /// Build routing rules for Sing-box format from user settings
+fn extract_process_names(pattern: &str) -> Vec<String> {
+    let image_name = pattern
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(pattern)
+        .trim();
+    if image_name.is_empty() {
+        return Vec::new();
+    }
+    let mut names = vec![image_name.to_string()];
+    let lower = image_name.to_lowercase();
+    if lower != image_name {
+        names.push(lower);
+    }
+    names
+}
+
+fn normalize_domain_rule_pattern(pattern: &str) -> String {
+    let cleaned = clean_routing_pattern(pattern.trim());
+    cleaned
+        .trim_start_matches("*.")
+        .trim_matches('.')
+        .to_ascii_lowercase()
+}
+
+/// Build DNS routing rules for sing-box matching the user's bypassed/proxied websites,
+/// bypassed/proxied apps (`process_name`), and Bypass Iran domains so bypassed traffic
+/// resolves through the user's PC/local DNS instead of the VPN DNS.
+pub fn build_singbox_dns_rules(
+    settings: &crate::core::settings::Settings,
+    local_server_tag: &str,
+    remote_server_tag: &str,
+    include_process_rules: bool,
+) -> Vec<Value> {
+    let mut dns_rules = Vec::new();
+
+    // Custom user rules come first so explicit proxy/bypass choices take priority.
+    for rule in &settings.routing_rules {
+        if !rule.enabled {
+            continue;
+        }
+        let server = match rule.action.as_str() {
+            "bypass" | "direct" => local_server_tag,
+            "proxy" => remote_server_tag,
+            _ => continue,
+        };
+
+        let pattern = rule.pattern.trim();
+        if pattern.is_empty() {
+            continue;
+        }
+
+        if rule.kind == "process" {
+            if include_process_rules {
+                let names = extract_process_names(pattern);
+                if !names.is_empty() {
+                    dns_rules.push(json!({
+                        "process_name": names,
+                        "server": server
+                    }));
+                }
+            }
+            continue;
+        }
+
+        if !is_ip_or_cidr(pattern) {
+            let domain = normalize_domain_rule_pattern(pattern);
+            if !domain.is_empty() {
+                dns_rules.push(json!({
+                    "domain_suffix": [domain],
+                    "server": server
+                }));
+            }
+        }
+    }
+
+    if settings.bypass_iran {
+        let domains: Vec<String> = iran_domains().iter().map(|d| d.to_string()).collect();
+        dns_rules.push(json!({
+            "domain_suffix": domains,
+            "server": local_server_tag
+        }));
+    }
+
+    dns_rules
+}
+
 pub fn build_singbox_routing_rules(settings: &crate::core::settings::Settings) -> Vec<Value> {
     let mut rules = vec![];
 
@@ -1953,19 +2259,13 @@ pub fn build_singbox_routing_rules(settings: &crate::core::settings::Settings) -
         // Process rules (per-app split tunneling) use sing-box's process_name matcher.
         // The pattern is an .exe path; sing-box matches on the bare image name only.
         if rule.kind == "process" {
-            let image_name = std::path::Path::new(pattern)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(pattern);
-            let mut names = vec![image_name.to_string()];
-            let lower = image_name.to_lowercase();
-            if lower != image_name {
-                names.push(lower);
+            let names = extract_process_names(pattern);
+            if !names.is_empty() {
+                rules.push(json!({
+                    "process_name": names,
+                    "outbound": outbound
+                }));
             }
-            rules.push(json!({
-                "process_name": names,
-                "outbound": outbound
-            }));
             continue;
         }
 
@@ -1975,11 +2275,14 @@ pub fn build_singbox_routing_rules(settings: &crate::core::settings::Settings) -
                 "outbound": outbound
             }));
         } else {
-            // Domain pattern - use domain_suffix for bare domains (matches itself and subdomains)
-            rules.push(json!({
-                "domain_suffix": [pattern.trim_start_matches("*.")],
-                "outbound": outbound
-            }));
+            let domain = normalize_domain_rule_pattern(pattern);
+            if !domain.is_empty() {
+                // Domain pattern - use domain_suffix for bare domains (matches itself and subdomains)
+                rules.push(json!({
+                    "domain_suffix": [domain],
+                    "outbound": outbound
+                }));
+            }
         }
     }
 
@@ -2073,11 +2376,14 @@ pub fn build_xray_routing_rules(settings: &crate::core::settings::Settings) -> V
                 "outboundTag": outbound_tag
             }));
         } else {
-            rules.push(json!({
-                "type": "field",
-                "domain": [format!("domain:{}", pattern.trim_start_matches("*."))],
-                "outboundTag": outbound_tag
-            }));
+            let domain = normalize_domain_rule_pattern(pattern);
+            if !domain.is_empty() {
+                rules.push(json!({
+                    "type": "field",
+                    "domain": [format!("domain:{}", domain)],
+                    "outboundTag": outbound_tag
+                }));
+            }
         }
     }
 
@@ -2498,35 +2804,82 @@ pub fn generate_config(
         .map(|s| resolve_server_host_ip(s, server_port, tun_mode));
 
     // Do NOT overwrite proxy["server"] with the resolved IP.
-    // Sing-box must resolve the proxy domain itself using dns_local (direct detour)
-    // so it picks the optimal CDN edge for the user's location.
+    // Sing-box must resolve the proxy domain itself using dns_bootstrap (direct detour)
+    // so it picks the optimal CDN edge for the user's location and never breaks even if
+    // the user's PC local DNS is an anti-sanction resolver.
 
     let sb_remote = settings.map(|s| s.remote_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://1.1.1.1/dns-query").to_string();
     let raw_sb_local = settings.map(|s| s.local_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("local");
-    // In TUN mode, `local` uses Windows svchost.exe DNS which gets captured by Wintun and loops
-    // back into dns-remote -> proxy when switching to a new domain server while TUN stays alive.
-    let sb_local = if tun_mode {
-        sanitize_local_dns(raw_sb_local)
-    } else {
-        raw_sb_local.to_string()
-    };
+    let local_dns_servers = resolve_local_dns_servers(raw_sb_local);
+    // Always resolve `"local"` to the active physical adapter's actual DNS IP (never sing-box's
+    // `"local"` / svchost resolver) so toggling TUN on in-place can never create an svchost loop
+    // and bypassed websites immediately receive fresh answers from the user's PC DNS.
+    let sb_local = local_dns_servers
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "8.8.8.8".to_string());
+    let sb_bootstrap = resolve_bootstrap_dns();
+
+    let custom_dns_cidrs = collect_custom_local_dns_ipv4_cidrs(&local_dns_servers);
+    if !custom_dns_cidrs.is_empty() {
+        rules.push(json!({
+            "ip_cidr": custom_dns_cidrs,
+            "outbound": "direct"
+        }));
+    }
 
     let mut dns_rules = vec![];
-    // All internal queries from outbounds (like 'proxy' or 'fragment' resolving their own domains) MUST use dns_local
-    // This avoids DNS loopbacks because it prevents them from falling back to dns_remote, which detours to proxy.
+    // 1. Bootstrap the VPN proxy server domain and DoH hostnames via LAN gateway DNS.
+    if !proxy_server_domain.is_empty() && !is_ip_address(&proxy_server_domain) {
+        dns_rules.push(json!({"domain": [proxy_server_domain.clone()], "server": "dns_bootstrap"}));
+    }
+    if let Some(host) = extract_dns_host_if_domain(&sb_remote) {
+        dns_rules.push(json!({"domain": [host], "server": "dns_bootstrap"}));
+    }
+    if let Some(host) = extract_dns_host_if_domain(&sb_local) {
+        dns_rules.push(json!({"domain": [host], "server": "dns_bootstrap"}));
+    }
+    // 2. Internal outbound DNS queries: proxy/fragment use bootstrap, direct uses the user's PC/local DNS.
     dns_rules.push(json!({
-        "outbound": ["proxy", "fragment", "any"],
+        "outbound": ["proxy", "fragment"],
+        "server": "dns_bootstrap"
+    }));
+    dns_rules.push(json!({
+        "outbound": ["direct"],
         "server": "dns_local"
     }));
-    // Extract domain from sb_remote (e.g. https://dns.google/dns-query -> dns.google)
-    if let Ok(url) = url::Url::parse(&sb_remote) {
-        if let Some(host) = url.host_str() {
-            if host.parse::<std::net::IpAddr>().is_err() {
-                dns_rules.push(json!({"domain": [host], "server": "dns_local"}));
-            }
-        }
+    dns_rules.push(json!({
+        "outbound": ["any"],
+        "server": "dns_bootstrap"
+    }));
+    // 3. Windows NCSI stays on bootstrap DNS.
+    dns_rules.push(json!({
+        "domain_suffix": ["msftconnecttest.com", "msftncsi.com"],
+        "server": "dns_bootstrap"
+    }));
+    // 4. In Proxy-Only mode, keep health-check endpoints on remote DNS so IP/ping checks reflect the VPN.
+    if is_proxy_only_sys {
+        dns_rules.push(json!({
+            "domain_suffix": [
+                "ip-api.com",
+                "ipwho.is",
+                "freeipapi.com",
+                "myip.com",
+                "ipify.org",
+                "cp.cloudflare.com"
+            ],
+            "server": "dns_remote"
+        }));
     }
-    dns_rules.push(json!({"outbound": ["direct", "block"], "server": "dns_local"}));
+    // 5. User bypassed/proxied websites, apps, and Bypass Iran domains.
+    if let Some(s) = settings {
+        dns_rules.extend(build_singbox_dns_rules(s, "dns_local", "dns_remote", true));
+    }
+
+    let mut dns_local_server = json!({"tag": "dns_local", "address": sb_local, "detour": "direct"});
+    if extract_dns_host_if_domain(&sb_local).is_some() {
+        dns_local_server["address_resolver"] = json!("dns_bootstrap");
+    }
 
     Ok((
         json!({
@@ -2541,12 +2894,14 @@ pub fn generate_config(
             },
             "dns": {
                 "servers": [
-                    {"tag": "dns_remote", "address": sb_remote, "address_resolver": "dns_local", "detour": "proxy"},
-                    {"tag": "dns_local", "address": sb_local, "detour": "direct"}
+                    {"tag": "dns_remote", "address": sb_remote, "address_resolver": "dns_bootstrap", "detour": "proxy"},
+                    dns_local_server,
+                    {"tag": "dns_bootstrap", "address": sb_bootstrap, "detour": "direct"}
                 ],
                 "rules": dns_rules,
-                "final": "dns_remote",
-                "strategy": "ipv4_only"
+                "final": if is_proxy_only_sys { "dns_local" } else { "dns_remote" },
+                "strategy": "ipv4_only",
+                "independent_cache": true
             },
             "inbounds": [
                 {
@@ -2585,9 +2940,18 @@ pub fn generate_tun_config(
     local_dns: String,
     settings: Option<&crate::core::settings::Settings>,
 ) -> Value {
-    // Sanitize DNS for TUN mode (see sanitize_remote_dns / sanitize_local_dns docs)
+    // Sanitize DNS for TUN mode:
+    // - remote_dns: used for proxied traffic (detour: proxy)
+    // - local_dns_servers: the user's actual Windows/PC local DNS (or custom setting) for bypassed sites & apps
+    // - bootstrap_dns: physical LAN gateway for VPN server & DoH hostnames so VPN never breaks
     let remote_dns = sanitize_remote_dns(&remote_dns);
-    let local_dns = sanitize_local_dns(&local_dns);
+    let local_dns_servers = resolve_local_dns_servers(&local_dns);
+    let primary_local_dns = local_dns_servers
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "8.8.8.8".to_string());
+    let bootstrap_dns = resolve_bootstrap_dns();
+    let is_proxy_only = settings.map_or(false, |s| s.proxy_only_mode);
 
     let mut server_ips = vec![];
     let mut server_domain = None;
@@ -2699,11 +3063,21 @@ pub fn generate_tun_config(
         route_rules.extend(build_singbox_routing_rules(s));
     }
 
+    // Route traffic destined for custom non-global PC DNS IPs (e.g. anti-sanction DNS/SNI proxy IPs)
+    // directly so even non-SNI connections (raw UDP/TCP/ICMP) to them never hit the VPN server.
+    let custom_dns_cidrs = collect_custom_local_dns_ipv4_cidrs(&local_dns_servers);
+    if !custom_dns_cidrs.is_empty() {
+        route_rules.push(json!({
+            "ip_cidr": custom_dns_cidrs,
+            "outbound": "direct"
+        }));
+    }
+
     // Build route_exclude_address: must include loopback (127.0.0.0/8) so that
     // strict_route WFP filters don't intercept the SOCKS connection to the local main core.
     let exclude_addrs = vec!["127.0.0.0/8".to_string()];
 
-    let mut inbounds = vec![json!({
+    let inbounds = vec![json!({
         "type": "tun",
         "tag": "tun-in",
         "interface_name": "Vxray",
@@ -2721,40 +3095,69 @@ pub fn generate_tun_config(
     })];
 
     let mut dns_rules = vec![];
+    // 1. Bootstrap VPN server domain & DoH hostnames via LAN gateway DNS (independent of custom PC DNS).
     if let Some(domain) = &server_domain {
-        dns_rules.push(json!({"domain": [domain], "server": "dns-direct"}));
+        dns_rules.push(json!({"domain": [domain], "server": "dns-bootstrap"}));
     }
-    if let Ok(url) = url::Url::parse(&remote_dns) {
-        if let Some(host) = url.host_str() {
-            if host.parse::<std::net::IpAddr>().is_err() {
-                dns_rules.push(json!({"domain": [host], "server": "dns-direct"}));
-            }
-        }
+    if let Some(host) = extract_dns_host_if_domain(&remote_dns) {
+        dns_rules.push(json!({"domain": [host], "server": "dns-bootstrap"}));
     }
+    if let Some(host) = extract_dns_host_if_domain(&primary_local_dns) {
+        dns_rules.push(json!({"domain": [host], "server": "dns-bootstrap"}));
+    }
+    // 2. When outbound `direct` resolves any sniffed domain (from bypassed websites OR bypassed
+    //    apps, including apps that used Windows svchost.exe), always resolve via the user's PC DNS.
+    dns_rules.push(json!({"outbound": ["direct"], "server": "dns-direct"}));
+    // 3. Catch-all safety net so no internal outbound lookup can loop through dns-remote -> proxy.
+    dns_rules.push(json!({"outbound": ["any"], "server": "dns-bootstrap"}));
+    // 4. Windows NCSI stays on bootstrap DNS.
+    dns_rules.push(json!({
+        "domain_suffix": ["msftconnecttest.com", "msftncsi.com"],
+        "server": "dns-bootstrap"
+    }));
+    // 5. In Proxy-Only mode, keep dashboard IP/ping check domains on remote DNS.
+    if is_proxy_only {
+        dns_rules.push(json!({
+            "domain_suffix": [
+                "ip-api.com",
+                "ipwho.is",
+                "freeipapi.com",
+                "myip.com",
+                "ipify.org",
+                "cp.cloudflare.com"
+            ],
+            "server": "dns-remote"
+        }));
+    }
+    // 6. User bypassed/proxied websites, bypassed/proxied apps (`process_name`), and Bypass Iran.
     if let Some(s) = settings {
-        if s.bypass_iran {
-            let domains: Vec<String> = iran_domains().iter().map(|d| d.to_string()).collect();
-            dns_rules.push(json!({
-                "domain_suffix": domains,
-                "server": "dns-direct"
-            }));
-        }
+        dns_rules.extend(build_singbox_dns_rules(s, "dns-direct", "dns-remote", true));
     }
-    dns_rules.push(json!({"outbound": ["direct", "block"], "server": "dns-direct"}));
 
-    let mut config = json!({
+    let mut dns_direct_server = json!({
+        "tag": "dns-direct",
+        "address": &primary_local_dns,
+        "detour": "direct"
+    });
+    if extract_dns_host_if_domain(&primary_local_dns).is_some() {
+        dns_direct_server["address_resolver"] = json!("dns-bootstrap");
+    }
+
+    let config = json!({
         "log": {
             "level": "warn",
             "timestamp": true
         },
         "dns": {
             "servers": [
-                {"tag": "dns-remote", "address": if remote_dns.is_empty() { "1.1.1.1" } else { &remote_dns }, "address_resolver": "dns-direct", "detour": "proxy"},
-                {"tag": "dns-direct", "address": if local_dns.is_empty() { "local" } else { &local_dns }, "detour": "direct"}
+                {"tag": "dns-remote", "address": if remote_dns.is_empty() { "1.1.1.1" } else { &remote_dns }, "address_resolver": "dns-bootstrap", "detour": "proxy"},
+                dns_direct_server,
+                {"tag": "dns-bootstrap", "address": &bootstrap_dns, "detour": "direct"}
             ],
             "rules": dns_rules,
-            "final": "dns-remote",
-            "strategy": "ipv4_only"
+            "final": if is_proxy_only { "dns-direct" } else { "dns-remote" },
+            "strategy": "ipv4_only",
+            "independent_cache": true
         },
         "inbounds": inbounds,
         "outbounds": [
@@ -3234,10 +3637,15 @@ pub fn generate_xray_config(
         json!({
             "protocol": "freedom",
             "tag": "direct",
+            "settings": { "domainStrategy": "UseIPv4" },
             "streamSettings": { "sockopt": { "interface": iface } }
         })
     } else {
-        json!({"protocol": "freedom", "tag": "direct"})
+        json!({
+            "protocol": "freedom",
+            "tag": "direct",
+            "settings": { "domainStrategy": "UseIPv4" }
+        })
     };
 
     let is_proxy_only_sys = !tun_mode && settings.map_or(false, |s| s.proxy_only_mode);
@@ -3256,7 +3664,14 @@ pub fn generate_xray_config(
         ]
     };
 
-    let mut rules: Vec<Value> = vec![];
+    // Always route Xray's own internal DNS traffic (`dns-local`) straight out `direct`
+    // (bound to the physical NIC) so custom public PC DNS servers like anti-sanction DNS
+    // are never sent through the VPN proxy outbound.
+    let mut rules: Vec<Value> = vec![json!({
+        "type": "field",
+        "inboundTag": ["dns-local"],
+        "outboundTag": "direct"
+    })];
 
     if is_proxy_only_sys {
         rules.push(json!({
@@ -3286,13 +3701,59 @@ pub fn generate_xray_config(
         rules.extend(build_xray_routing_rules(s));
     }
 
-    let local_dns = sanitize_local_dns(settings.map(|s| s.local_dns.as_str()).unwrap_or("local"));
-    let mut dns_servers = vec![local_dns.clone()];
-    if local_dns != "8.8.8.8" {
-        dns_servers.push("8.8.8.8".to_string());
+    let bootstrap_dns = format_dns_for_xray(&resolve_bootstrap_dns());
+    let mut dns_servers: Vec<Value> = Vec::new();
+    let mut seen_plain: Vec<String> = Vec::new();
+
+    if let Some(s) = settings {
+        let local_dns_servers = resolve_local_dns_servers(&s.local_dns);
+        let custom_dns_cidrs = collect_custom_local_dns_ipv4_cidrs(&local_dns_servers);
+        if !custom_dns_cidrs.is_empty() {
+            rules.push(json!({
+                "type": "field",
+                "ip": custom_dns_cidrs,
+                "outboundTag": "direct"
+            }));
+        }
+
+        // Bootstrap the VPN server's own domain (and any DoH/DoT local DNS hostname) via the
+        // LAN gateway; skipFallback ensures other bypassed domains still hit the user's PC DNS first.
+        let mut bootstrap_domains: Vec<String> = Vec::new();
+        if let Some((proxy_host, _)) = extract_host_and_port(link) {
+            if !proxy_host.is_empty() && !is_ip_address(&proxy_host) {
+                bootstrap_domains.push(format!("full:{}", proxy_host));
+            }
+        }
+        for raw in &local_dns_servers {
+            if let Some(doh_host) = extract_dns_host_if_domain(raw) {
+                let entry = format!("full:{}", doh_host);
+                if !bootstrap_domains.contains(&entry) {
+                    bootstrap_domains.push(entry);
+                }
+            }
+        }
+        if !bootstrap_domains.is_empty() {
+            dns_servers.push(json!({
+                "address": bootstrap_dns,
+                "domains": bootstrap_domains,
+                "skipFallback": true
+            }));
+        }
+
+        for raw in local_dns_servers {
+            let formatted = format_dns_for_xray(&raw);
+            if !formatted.is_empty() && !seen_plain.contains(&formatted) {
+                seen_plain.push(formatted.clone());
+                dns_servers.push(json!(formatted));
+            }
+        }
     }
-    if local_dns != "1.1.1.1" {
-        dns_servers.push("1.1.1.1".to_string());
+
+    for fallback in [bootstrap_dns.as_str(), "8.8.8.8", "1.1.1.1"] {
+        if !fallback.is_empty() && !seen_plain.iter().any(|x| x == fallback) {
+            seen_plain.push(fallback.to_string());
+            dns_servers.push(json!(fallback));
+        }
     }
 
     let cfg = json!({
@@ -3301,6 +3762,7 @@ pub fn generate_xray_config(
             "loglevel": "warning"
         },
         "dns": {
+            "tag": "dns-local",
             "servers": dns_servers,
             "queryStrategy": "UseIPv4"
         },
@@ -3463,12 +3925,254 @@ mod tests {
     #[test]
     fn physical_network_info_skips_virtual_tun_adapters() {
         if let Some(info) = get_physical_network_info() {
+            println!("Detected physical network: {:?}", info);
             assert!(!info.interface_alias.is_empty());
             assert!(!info.interface_alias.to_ascii_lowercase().contains("vxray"));
             if let Some(gw) = info.gateway_ip {
                 assert_ne!(gw, "172.19.0.1");
             }
+            for dns in &info.dns_servers {
+                let ip: std::net::Ipv4Addr = dns.parse().expect("valid IPv4 DNS");
+                assert!(is_usable_adapter_dns_ipv4(ip));
+            }
         }
+    }
+
+    #[test]
+    fn generated_bypass_dns_configs_pass_bundled_core_validators() {
+        use crate::core::settings::{RoutingRule, Settings};
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root_dir = manifest_dir.parent().unwrap_or(&manifest_dir);
+        let sb_bin = root_dir.join("bin").join(if cfg!(windows) { "sing-box.exe" } else { "sing-box" });
+        let xr_bin = root_dir.join("bin").join(if cfg!(windows) { "xray.exe" } else { "xray" });
+        if !sb_bin.exists() || !xr_bin.exists() {
+            return;
+        }
+
+        let mut settings = Settings::default();
+        settings.local_dns = "local".to_string();
+        settings.bypass_iran = true;
+        settings.routing_rules = vec![
+            RoutingRule {
+                id: "b1".into(),
+                pattern: "epicgames.com".into(),
+                action: "bypass".into(),
+                enabled: true,
+                kind: "domain".into(),
+            },
+            RoutingRule {
+                id: "b2".into(),
+                pattern: r"C:\Program Files\Steam\Steam.exe".into(),
+                action: "bypass".into(),
+                enabled: true,
+                kind: "process".into(),
+            },
+            RoutingRule {
+                id: "p1".into(),
+                pattern: "youtube.com".into(),
+                action: "proxy".into(),
+                enabled: true,
+                kind: "domain".into(),
+            },
+        ];
+
+        let tmp = std::env::temp_dir();
+
+        // 1. Validate TUN sidecar config (normal + proxy_only) with bundled sing-box
+        for proxy_only in [false, true] {
+            settings.proxy_only_mode = proxy_only;
+            let tun_cfg = generate_tun_config(
+                2080,
+                "vless://11111111-1111-1111-1111-111111111111@vpn.example.net:443#Node1",
+                Some("1.2.3.4".to_string()),
+                false,
+                false,
+                settings.remote_dns.clone(),
+                settings.local_dns.clone(),
+                Some(&settings),
+            );
+            let p = tmp.join(format!("vxray_test_tun_{}.json", proxy_only));
+            std::fs::write(&p, serde_json::to_string_pretty(&tun_cfg).unwrap()).unwrap();
+            let out = std::process::Command::new(&sb_bin)
+                .args(["check", "-c", p.to_str().unwrap()])
+                .output()
+                .expect("run sing-box check");
+            let _ = std::fs::remove_file(&p);
+            assert!(
+                out.status.success(),
+                "sing-box TUN check failed (proxy_only={}): {}",
+                proxy_only,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        // 2. Validate sing-box main core config with bundled sing-box
+        settings.proxy_only_mode = false;
+        let ws_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&path=%2F&host=mindilie.mastermarly.ir&sni=mindilie.mastermarly.ir&fp=chrome#NL";
+        let (sb_cfg, _, _) = generate_config(ws_link, 2080, Some(&settings), false).unwrap();
+        let p_sb = tmp.join("vxray_test_sb_main.json");
+        std::fs::write(&p_sb, serde_json::to_string_pretty(&sb_cfg).unwrap()).unwrap();
+        let out_sb = std::process::Command::new(&sb_bin)
+            .args(["check", "-c", p_sb.to_str().unwrap()])
+            .output()
+            .expect("run sing-box check main");
+        let _ = std::fs::remove_file(&p_sb);
+        assert!(
+            out_sb.status.success(),
+            "sing-box main check failed: {}",
+            String::from_utf8_lossy(&out_sb.stderr)
+        );
+
+        // 3. Validate Xray main core config with bundled xray
+        let reality_link = "vless://e0de3e8d-2739-45dc-b724-662035796f23@PRESUSE.kimjo.ir:21760?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=www.hetzner.com&fp=chrome&pbk=egZynJAwPTXhxzAxwOrI8ok6mpHQUWM2HwoC_R3EuiM&sid=e3a14fe4867b06e5&spx=%2F#IT";
+        let (mut xr_cfg, _, _) = generate_config(reality_link, 2080, Some(&settings), false).unwrap();
+        if let Some(obj) = xr_cfg.as_object_mut() {
+            obj.remove("__core__");
+        }
+        let p_xr = tmp.join("vxray_test_xr_main.json");
+        std::fs::write(&p_xr, serde_json::to_string_pretty(&xr_cfg).unwrap()).unwrap();
+        let out_xr = std::process::Command::new(&xr_bin)
+            .args(["run", "-test", "-c", p_xr.to_str().unwrap()])
+            .output()
+            .expect("run xray -test");
+        let _ = std::fs::remove_file(&p_xr);
+        assert!(
+            out_xr.status.success(),
+            "xray main check failed: {}\n{}",
+            String::from_utf8_lossy(&out_xr.stdout),
+            String::from_utf8_lossy(&out_xr.stderr)
+        );
+    }
+
+    #[test]
+    fn bypassed_websites_and_apps_route_dns_to_pc_local_dns() {
+        use crate::core::settings::{RoutingRule, Settings};
+
+        let mut settings = Settings::default();
+        settings.local_dns = "194.32.214.108, 194.32.214.163".to_string();
+        settings.bypass_iran = true;
+        settings.proxy_only_mode = false;
+        settings.routing_rules = vec![
+            RoutingRule {
+                id: "1".into(),
+                pattern: "*.epicgames.com".into(),
+                action: "bypass".into(),
+                enabled: true,
+                kind: "domain".into(),
+            },
+            RoutingRule {
+                id: "2".into(),
+                pattern: r"C:\Program Files\Steam\Steam.exe".into(),
+                action: "bypass".into(),
+                enabled: true,
+                kind: "process".into(),
+            },
+            RoutingRule {
+                id: "3".into(),
+                pattern: "youtube.com".into(),
+                action: "proxy".into(),
+                enabled: true,
+                kind: "domain".into(),
+            },
+        ];
+
+        // 1. TUN config (sing-box sidecar)
+        let tun_cfg = generate_tun_config(
+            2080,
+            "vless://11111111-1111-1111-1111-111111111111@vpn.example.net:443#Node1",
+            Some("1.2.3.4".to_string()),
+            false,
+            false,
+            "https://8.8.8.8/dns-query".to_string(),
+            settings.local_dns.clone(),
+            Some(&settings),
+        );
+        assert_eq!(tun_cfg["inbounds"][0]["mtu"], 9000);
+        assert_eq!(tun_cfg["dns"]["independent_cache"], true);
+        assert_eq!(tun_cfg["dns"]["final"], "dns-remote");
+
+        let tun_dns_servers = tun_cfg["dns"]["servers"].as_array().unwrap();
+        let dns_direct = tun_dns_servers
+            .iter()
+            .find(|s| s["tag"] == "dns-direct")
+            .expect("dns-direct server");
+        assert_eq!(dns_direct["address"], "194.32.214.108");
+        assert_eq!(dns_direct["detour"], "direct");
+        let dns_remote = tun_dns_servers
+            .iter()
+            .find(|s| s["tag"] == "dns-remote")
+            .expect("dns-remote server");
+        assert_eq!(dns_remote["address_resolver"], "dns-bootstrap");
+
+        let tun_dns_rules = tun_cfg["dns"]["rules"].as_array().unwrap();
+        assert!(tun_dns_rules.iter().any(|r| r["domain"] == json!(["vpn.example.net"]) && r["server"] == "dns-bootstrap"));
+        assert!(tun_dns_rules.iter().any(|r| r["outbound"] == json!(["direct"]) && r["server"] == "dns-direct"));
+        assert!(tun_dns_rules.iter().any(|r| r["domain_suffix"] == json!(["epicgames.com"]) && r["server"] == "dns-direct"));
+        assert!(tun_dns_rules.iter().any(|r| r["process_name"] == json!(["Steam.exe", "steam.exe"]) && r["server"] == "dns-direct"));
+        assert!(tun_dns_rules.iter().any(|r| r["domain_suffix"] == json!(["youtube.com"]) && r["server"] == "dns-remote"));
+
+        let tun_route_rules = tun_cfg["route"]["rules"].as_array().unwrap();
+        assert!(tun_route_rules.iter().any(|r| r["ip_cidr"] == json!(["194.32.214.108/32", "194.32.214.163/32"]) && r["outbound"] == "direct"));
+
+        // 2. Sing-box main core config (Proxy mode)
+        let ws_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&path=%2F&host=mindilie.mastermarly.ir&sni=mindilie.mastermarly.ir&fp=chrome#NL";
+        let (sb_cfg, _, is_xray) = generate_config(ws_link, 2080, Some(&settings), false).expect("sb cfg");
+        assert!(!is_xray);
+        assert_eq!(sb_cfg["dns"]["independent_cache"], true);
+        assert_eq!(sb_cfg["dns"]["final"], "dns_remote");
+        let sb_dns_local = sb_cfg["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "dns_local")
+            .expect("dns_local");
+        assert_eq!(sb_dns_local["address"], "194.32.214.108");
+        let sb_dns_rules = sb_cfg["dns"]["rules"].as_array().unwrap();
+        assert!(sb_dns_rules.iter().any(|r| r["outbound"] == json!(["direct"]) && r["server"] == "dns_local"));
+        assert!(sb_dns_rules.iter().any(|r| r["domain_suffix"] == json!(["epicgames.com"]) && r["server"] == "dns_local"));
+        assert!(sb_dns_rules.iter().any(|r| r["process_name"] == json!(["Steam.exe", "steam.exe"]) && r["server"] == "dns_local"));
+
+        // 3. Xray main core config (Proxy mode)
+        let reality_link = "vless://e0de3e8d-2739-45dc-b724-662035796f23@PRESUSE.kimjo.ir:21760?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=www.hetzner.com&fp=chrome&pbk=egZynJAwPTXhxzAxwOrI8ok6mpHQUWM2HwoC_R3EuiM&sid=e3a14fe4867b06e5&spx=%2F#IT";
+        let (xr_cfg, _, xr_flag) = generate_config(reality_link, 2080, Some(&settings), false).expect("xr cfg");
+        assert!(xr_flag);
+        assert_eq!(xr_cfg["dns"]["tag"], "dns-local");
+        assert_eq!(xr_cfg["routing"]["rules"][0]["inboundTag"], json!(["dns-local"]));
+        assert_eq!(xr_cfg["routing"]["rules"][0]["outboundTag"], "direct");
+        let xr_direct = xr_cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "direct")
+            .expect("xray direct");
+        assert_eq!(xr_direct["settings"]["domainStrategy"], "UseIPv4");
+        let xr_dns_servers = xr_cfg["dns"]["servers"].as_array().unwrap();
+        assert_eq!(xr_dns_servers[0]["domains"], json!(["full:PRESUSE.kimjo.ir"]));
+        assert_eq!(xr_dns_servers[0]["skipFallback"], true);
+        assert!(xr_dns_servers.iter().any(|s| s == "194.32.214.108"));
+        assert!(xr_dns_servers.iter().any(|s| s == "194.32.214.163"));
+
+        // 4. Proxy-Only mode flips final DNS to local and never auto-bypasses global 1.1.1.1
+        settings.proxy_only_mode = true;
+        settings.local_dns = "1.1.1.1".to_string();
+        let tun_po = generate_tun_config(
+            2080,
+            "vless://11111111-1111-1111-1111-111111111111@vpn.example.net:443#Node1",
+            Some("1.2.3.4".to_string()),
+            false,
+            false,
+            "https://8.8.8.8/dns-query".to_string(),
+            settings.local_dns.clone(),
+            Some(&settings),
+        );
+        assert_eq!(tun_po["dns"]["final"], "dns-direct");
+        assert!(tun_po["dns"]["rules"].as_array().unwrap().iter().any(|r| {
+            r["server"] == "dns-remote"
+                && r["domain_suffix"]
+                    .as_array()
+                    .map_or(false, |arr| arr.iter().any(|d| d == "ip-api.com"))
+        }));
+        assert!(collect_custom_local_dns_ipv4_cidrs(&["1.1.1.1".into(), "8.8.8.8".into()]).is_empty());
     }
 
     #[test]

@@ -39,6 +39,22 @@ const CATALOG: &[CatalogApp] = &[
     CatalogApp { name: "Signal", exe_names: &["signal.exe"], subpaths: &["Signal\\signal.exe"] },
     CatalogApp { name: "Element", exe_names: &["Element.exe"], subpaths: &["Element\\Element.exe"] },
     // AI Assistants
+    CatalogApp {
+        name: "Antigravity",
+        exe_names: &["Antigravity.exe"],
+        subpaths: &[
+            "Programs\\antigravity\\Antigravity.exe",
+            "Antigravity\\Antigravity.exe",
+        ],
+    },
+    CatalogApp {
+        name: "Gemini",
+        exe_names: &["Gemini.exe"],
+        subpaths: &[
+            "Google\\Gemini\\Gemini.exe",
+            "Google\\Gemini\\app-*\\Gemini.exe",
+        ],
+    },
     CatalogApp { name: "ChatGPT", exe_names: &["ChatGPT.exe", "ChatGPT Classic.exe"], subpaths: &[] },
     CatalogApp { name: "Claude", exe_names: &["Claude.exe"], subpaths: &["AnthropicClaude\\Claude.exe"] },
     // Browsers -- a user bypassing the VPN often wants these on the local network
@@ -396,9 +412,9 @@ fn cache_path() -> Option<std::path::PathBuf> {
     let mut p = dirs::config_dir()?;
     p.push("Vxray");
     p.push("data");
-    // Bumped to v2 so installations upgrading from Win32-only detection immediately rescan
-    // and pick up Microsoft Store apps (Muse, WhatsApp Store, Xbox App, etc.).
-    p.push("detected_apps_v2.json");
+    // Bumped to v3 so existing installations immediately rescan and pick up Antigravity,
+    // Gemini, and Microsoft Store apps (Muse, WhatsApp Store, Xbox App, etc.).
+    p.push("detected_apps_v3.json");
     Some(p)
 }
 
@@ -569,6 +585,9 @@ mod tests {
             for exe in app.exe_names {
                 assert!(exe.ends_with(".exe"), "{} names a non-exe", app.name);
             }
+        }
+        for required in ["Antigravity", "Gemini", "Muse"] {
+            assert!(seen.contains(required), "missing expected catalog app {}", required);
         }
     }
 

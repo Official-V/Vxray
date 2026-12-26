@@ -2571,6 +2571,14 @@ async function pingGroup(groupKey) {
         updateGroupLatencyUi(groupKey, link, latency);
       }
     }
+    // Never leave an unanswered server stuck blank if the batch run finished cleanly without cancellation.
+    for (const link of links) {
+      if (!activePingAnswered.has(link)) {
+        activePingAnswered.add(link);
+        activePingResults.set(link, -1);
+        updateGroupLatencyUi(groupKey, link, -1);
+      }
+    }
   } catch (e) {
     console.error('Multi-server latency test failed:', e);
     log(`Latency test error: ${e}`);

@@ -1029,7 +1029,9 @@ pub async fn connect(
         let old_ip = c.current_server_ip.clone();
         c.current_server_ip = exact_ip.clone();
         old_core = c.take_core_process();
-        if !is_xray {
+        // Restart stat-tracker unless we are doing a zero-drop TUN server switch (`want_reuse_tun`),
+        // so Proxy Mode routing/app-rule edits and TUN toggles immediately apply to Xray sessions too.
+        if !is_xray || !want_reuse_tun {
             old_tracker = c.take_tracker_process();
         }
 
@@ -1128,32 +1130,11 @@ pub async fn connect(
 
         if is_xray {
             if !c.is_tracker_running() {
-                let tracker_config = serde_json::json!({
-                    "log": { "level": "fatal" },
-                    "experimental": {
-                        "clash_api": {
-                            "external_controller": "127.0.0.1:9090"
-                        }
-                    },
-                    "inbounds": [{
-                        "type": "mixed",
-                        "tag": "mixed-in",
-                        "listen": "127.0.0.1",
-                        "listen_port": port,
-                        "sniff": true,
-                        "sniff_override_destination": true
-                    }],
-                    "outbounds": [{
-                        "type": "socks",
-                        "tag": "proxy",
-                        "server": "127.0.0.1",
-                        "server_port": port + 1,
-                        "version": "5"
-                    }],
-                    "route": {
-                        "final": "proxy"
-                    }
-                });
+                let tracker_config = crate::core::config::generate_tracker_config(
+                    port,
+                    Some(&settings_clone),
+                    current_tun_mode,
+                );
                 c.start_tracker_core(tracker_config)?;
             }
         }
@@ -1584,9 +1565,12 @@ pub async fn test_all_latency(
 ) -> Result<serde_json::Value, String> {
     use tauri::Emitter;
 
-    // Bump batch generation immediately so any prior overlapping batch test aborts right away
+    // Bump batch generation immediately so any prior overlapping batch test aborts right away.
+    // MUST use `send_replace` (never `send`): `tokio::sync::watch::Sender::send` refuses to update
+    // the stored generation when there are 0 active receivers, which would leave `cancel_rx`
+    // observing the stale previous generation and aborting the brand-new batch immediately!
     let my_gen = BATCH_TEST_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let _ = BATCH_GEN_TX.send(my_gen);
+    let _ = BATCH_GEN_TX.send_replace(my_gen);
     let mut cancel_rx = BATCH_GEN_TX.subscribe();
 
     if links.is_empty() {
@@ -2061,7 +2045,7 @@ static BATCH_GEN_TX: Lazy<tokio::sync::watch::Sender<u64>> = Lazy::new(|| {
 #[tauri::command]
 pub fn cancel_latency_tests() {
     let next = BATCH_TEST_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let _ = BATCH_GEN_TX.send(next);
+    let _ = BATCH_GEN_TX.send_replace(next);
 }
 
 #[tauri::command]
@@ -2757,8 +2741,13 @@ pub async fn switch_tun_mode(
         } else {
             None
         };
+        let old_tracker = if is_xray {
+            c.take_tracker_process()
+        } else {
+            None
+        };
 
-        (None::<std::process::Child>, c.take_tun_process(), old_core)
+        (old_tracker, c.take_tun_process(), old_core)
     };
 
     // Await core/tracker and TUN termination on a blocking thread so the Wintun
@@ -2787,32 +2776,11 @@ pub async fn switch_tun_mode(
     }
     if is_xray {
         if !c.is_tracker_running() {
-            let tracker_config = serde_json::json!({
-                "log": { "level": "fatal" },
-                "experimental": {
-                    "clash_api": {
-                        "external_controller": "127.0.0.1:9090"
-                    }
-                },
-                "inbounds": [{
-                    "type": "mixed",
-                    "tag": "mixed-in",
-                    "listen": "127.0.0.1",
-                    "listen_port": 2080,
-                    "sniff": true,
-                    "sniff_override_destination": true
-                }],
-                "outbounds": [{
-                    "type": "socks",
-                    "tag": "proxy",
-                    "server": "127.0.0.1",
-                    "server_port": 2081,
-                    "version": "5"
-                }],
-                "route": {
-                    "final": "proxy"
-                }
-            });
+            let tracker_config = crate::core::config::generate_tracker_config(
+                2080,
+                Some(&settings_clone),
+                tunMode,
+            );
             let _ = c.start_tracker_core(tracker_config);
         }
     }
@@ -3394,5 +3362,28 @@ mod tests {
             "expected fast cancellation (<800ms), got {}ms",
             elapsed_ms
         );
+    }
+
+    #[test]
+    fn batch_gen_watch_updates_with_zero_subscribers() {
+        // Regression test: `BATCH_GEN_TX` has 0 subscribers between batch ping runs because
+        // `Lazy::new` drops its initial receiver. Using `send_replace` guarantees a fresh batch
+        // run immediately sees its own generation instead of reading stale `0` and aborting
+        // with an empty result map after ~1 second.
+        let (tx, rx_init) = tokio::sync::watch::channel(0u64);
+        drop(rx_init);
+        assert_eq!(tx.receiver_count(), 0);
+        let _ = tx.send_replace(1u64);
+        let sub1 = tx.subscribe();
+        assert_eq!(*sub1.borrow(), 1u64);
+        drop(sub1);
+
+        // Also test the live static channel used by `test_all_latency` / `cancel_latency_tests`
+        let gen = super::BATCH_TEST_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let _ = super::BATCH_GEN_TX.send_replace(gen);
+        let sub = super::BATCH_GEN_TX.subscribe();
+        assert_eq!(*sub.borrow(), gen);
+        super::cancel_latency_tests();
+        assert_ne!(*sub.borrow(), gen);
     }
 }

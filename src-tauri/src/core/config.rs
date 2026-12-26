@@ -2127,10 +2127,28 @@ fn extract_process_names(pattern: &str) -> Vec<String> {
     };
     push_variants(image_name);
 
-    // Microsoft Store multi-process apps ship sibling helper executables alongside their
-    // entry `.exe` inside the same WindowsApps package; match them together so split
-    // tunneling works cleanly without touching shared system processes like msedgewebview2.exe.
+    // Multi-process desktop & Microsoft Store apps often send their actual API/network
+    // traffic through sibling helper executables (e.g. Antigravity's `language_server.exe`,
+    // Gemini's `GeminiConnector.exe`, Muse's `Muse.ChromeHost.exe`). Match them together so
+    // split tunneling works reliably without ever touching shared system processes like
+    // `msedgewebview2.exe`.
     match image_name.to_ascii_lowercase().as_str() {
+        "antigravity.exe"
+        | "language_server.exe"
+        | "language_server_windows_x64.exe"
+        | "agy-desktop-helper.exe"
+        | "agy-desktop-rtc.exe" => {
+            push_variants("Antigravity.exe");
+            push_variants("language_server.exe");
+            push_variants("language_server_windows_x64.exe");
+            push_variants("agy-desktop-helper.exe");
+            push_variants("agy-desktop-rtc.exe");
+        }
+        "gemini.exe" | "geminiconnector.exe" | "geminiapplauncher.exe" => {
+            push_variants("Gemini.exe");
+            push_variants("GeminiConnector.exe");
+            push_variants("GeminiAppLauncher.exe");
+        }
         "muse.root.exe" | "muse.exe" | "muse.chromehost.exe" => {
             push_variants("Muse.Root.exe");
             push_variants("Muse.ChromeHost.exe");
@@ -2144,6 +2162,54 @@ fn extract_process_names(pattern: &str) -> Vec<String> {
     }
 
     names
+}
+
+/// Returns app-dedicated service domains for desktop apps that either delegate UI/API
+/// network requests to a shared `msedgewebview2.exe` subprocess (like Microsoft Store Muse)
+/// or rely on Windows `svchost.exe` DNS resolution in TUN mode (where `process_name` alone
+/// cannot match the system DNS client). Domains here are strictly app-specific so they never
+/// hijack unrelated browser traffic.
+fn extract_process_companion_domains(pattern: &str) -> &'static [&'static str] {
+    let image_name = pattern
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(pattern)
+        .trim();
+    match image_name.to_ascii_lowercase().as_str() {
+        "muse.root.exe" | "muse.exe" | "muse.chromehost.exe" => &[
+            "metaaivm.com",
+            "meta.ai",
+            "muse.ai",
+            "auth.meta.com",
+            "accountscenter.meta.com",
+            "graph.meta.com",
+            "www.meta.com",
+        ],
+        "antigravity.exe"
+        | "language_server.exe"
+        | "language_server_windows_x64.exe"
+        | "agy-desktop-helper.exe"
+        | "agy-desktop-rtc.exe" => &[
+            "cloudcode-pa.googleapis.com",
+            "daily-cloudcode-pa.googleapis.com",
+            "aicode.googleapis.com",
+            "jetski-webchannel.googleapis.com",
+            "antigravity.google",
+            "antigravity-pa.googleapis.com",
+            "generativelanguage.googleapis.com",
+        ],
+        "gemini.exe" | "geminiconnector.exe" | "geminiapplauncher.exe" => &[
+            "gemini.google.com",
+            "gemini.gstatic.com",
+            "share.gemini.google",
+            "geminiweb-pa.clients6.google.com",
+            "generativelanguage.googleapis.com",
+            "alkalimakersuite-pa.clients6.google.com",
+            "aistudio.google.com",
+            "scf.usercontent.goog",
+        ],
+        _ => &[],
+    }
 }
 
 fn normalize_domain_rule_pattern(pattern: &str) -> String {
@@ -2166,6 +2232,9 @@ pub fn build_singbox_dns_rules(
     let mut dns_rules = Vec::new();
 
     // Custom user rules come first so explicit proxy/bypass choices take priority.
+    // Emit explicit process_name and user domain rules before app companion domains so
+    // an explicit app or domain rule always wins if two apps share an API host.
+    let mut companion_dns_rules = Vec::new();
     for rule in &settings.routing_rules {
         if !rule.enabled {
             continue;
@@ -2191,6 +2260,13 @@ pub fn build_singbox_dns_rules(
                     }));
                 }
             }
+            let companion = extract_process_companion_domains(pattern);
+            if !companion.is_empty() {
+                companion_dns_rules.push(json!({
+                    "domain_suffix": companion,
+                    "server": server
+                }));
+            }
             continue;
         }
 
@@ -2204,6 +2280,7 @@ pub fn build_singbox_dns_rules(
             }
         }
     }
+    dns_rules.extend(companion_dns_rules);
 
     if settings.bypass_iran {
         let domains: Vec<String> = iran_domains().iter().map(|d| d.to_string()).collect();
@@ -2262,7 +2339,10 @@ pub fn build_singbox_routing_rules(settings: &crate::core::settings::Settings) -
         }));
     }
 
-    // Custom user rules
+    // Custom user rules (explicit process_name / domain / IP first, then app companion
+    // domains so WebView2-hosted apps like Muse also follow the app rule without matching
+    // unrelated msedgewebview2.exe apps like Vxray itself).
+    let mut companion_route_rules = Vec::new();
     for rule in &settings.routing_rules {
         if !rule.enabled {
             continue;
@@ -2289,6 +2369,13 @@ pub fn build_singbox_routing_rules(settings: &crate::core::settings::Settings) -
                     "outbound": outbound
                 }));
             }
+            let companion = extract_process_companion_domains(pattern);
+            if !companion.is_empty() {
+                companion_route_rules.push(json!({
+                    "domain_suffix": companion,
+                    "outbound": outbound
+                }));
+            }
             continue;
         }
 
@@ -2308,6 +2395,7 @@ pub fn build_singbox_routing_rules(settings: &crate::core::settings::Settings) -
             }
         }
     }
+    rules.extend(companion_route_rules);
 
     rules
 }
@@ -2368,15 +2456,9 @@ pub fn build_xray_routing_rules(settings: &crate::core::settings::Settings) -> V
     }
 
     // Custom user rules
+    let mut companion_xray_rules = Vec::new();
     for rule in &settings.routing_rules {
         if !rule.enabled {
-            continue;
-        }
-
-        // Xray-core does not support process-name routing; process rules are handled
-        // exclusively by the sing-box TUN sidecar. Emitting an exe name as a domain
-        // rule would silently do nothing, so skip them cleanly.
-        if rule.kind == "process" {
             continue;
         }
 
@@ -2389,6 +2471,23 @@ pub fn build_xray_routing_rules(settings: &crate::core::settings::Settings) -> V
 
         let pattern = rule.pattern.trim();
         if pattern.is_empty() {
+            continue;
+        }
+
+        // Xray-core does not support process-name routing directly (process rules are
+        // enforced by sing-box in TUN sidecar & stat-tracker proxy mode), but emit any
+        // dedicated app companion domains as a clean fallback.
+        if rule.kind == "process" {
+            let companion = extract_process_companion_domains(pattern);
+            if !companion.is_empty() {
+                let domains: Vec<String> =
+                    companion.iter().map(|d| format!("domain:{}", d)).collect();
+                companion_xray_rules.push(json!({
+                    "type": "field",
+                    "domain": domains,
+                    "outboundTag": outbound_tag
+                }));
+            }
             continue;
         }
 
@@ -2409,17 +2508,173 @@ pub fn build_xray_routing_rules(settings: &crate::core::settings::Settings) -> V
             }
         }
     }
+    rules.extend(companion_xray_rules);
 
     rules
 }
 
 pub fn tracker_config(port: u16) -> Value {
+    generate_tracker_config(port, None, true)
+}
+
+/// Generates the `stat-tracker` (sing-box) config that listens on `127.0.0.1:port` (2080)
+/// in front of Xray.
+///
+/// - In TUN mode (`tun_mode = true`), `vxray-tun` is already the routing authority, so
+///   `stat-tracker` stays a pure pass-through to Xray on `port + 1` (keeping zero-drop
+///   TUN server switching untouched).
+/// - In System Proxy mode (`tun_mode = false`), apps connect directly to `127.0.0.1:2080`.
+///   Giving `stat-tracker` the full sing-box `process_name` + domain + PC local DNS rules
+///   makes per-app split tunneling (Antigravity, Gemini, Muse, Discord, Telegram, Steam,
+///   etc.) work identically on Xray servers (Reality/XHTTP) just like on Sing-Box servers.
+pub fn generate_tracker_config(
+    port: u16,
+    settings: Option<&crate::core::settings::Settings>,
+    tun_mode: bool,
+) -> Value {
+    let Some(s) = settings.filter(|_| !tun_mode) else {
+        return json!({
+            "log": { "level": "fatal" },
+            "experimental": {
+                "clash_api": {
+                    "external_controller": "127.0.0.1:9090"
+                }
+            },
+            "inbounds": [{
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "127.0.0.1",
+                "listen_port": port,
+                "sniff": true,
+                "sniff_override_destination": true
+            }],
+            "outbounds": [{
+                "type": "socks",
+                "tag": "proxy",
+                "server": "127.0.0.1",
+                "server_port": port + 1,
+                "version": "5"
+            }],
+            "route": {
+                "final": "proxy"
+            }
+        });
+    };
+
+    let is_proxy_only_sys = s.proxy_only_mode;
+    // In Proxy-Only mode, Xray exposes a dedicated forced-proxy SOCKS inbound on `port + 2`
+    // so per-app `proxy` matches (which Xray cannot match by process_name itself) are never
+    // bounced back to Xray's `direct` default outbound.
+    let xray_socks_port = if is_proxy_only_sys { port + 2 } else { port + 1 };
+
+    let mut rules = vec![json!({"protocol": "dns", "outbound": "dns-out"})];
+    if is_proxy_only_sys {
+        rules.push(json!({
+            "domain_suffix": [
+                "ip-api.com",
+                "ipwho.is",
+                "freeipapi.com",
+                "myip.com",
+                "ipify.org",
+                "cp.cloudflare.com"
+            ],
+            "outbound": "proxy"
+        }));
+        rules.push(json!({
+            "ip_cidr": [
+                "1.1.1.1/32",
+                "1.0.0.1/32"
+            ],
+            "outbound": "proxy"
+        }));
+    }
+    rules.extend(build_singbox_routing_rules(s));
+
+    let sb_remote = if s.remote_dns.is_empty() {
+        "https://1.1.1.1/dns-query".to_string()
+    } else {
+        s.remote_dns.clone()
+    };
+    let raw_sb_local = if s.local_dns.is_empty() {
+        "local"
+    } else {
+        s.local_dns.as_str()
+    };
+    let local_dns_servers = resolve_local_dns_servers(raw_sb_local);
+    let sb_local = local_dns_servers
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "8.8.8.8".to_string());
+    let sb_bootstrap = resolve_bootstrap_dns();
+
+    let custom_dns_cidrs = collect_custom_local_dns_ipv4_cidrs(&local_dns_servers);
+    if !custom_dns_cidrs.is_empty() {
+        rules.push(json!({
+            "ip_cidr": custom_dns_cidrs,
+            "outbound": "direct"
+        }));
+    }
+
+    let mut dns_rules = vec![];
+    if let Some(host) = extract_dns_host_if_domain(&sb_remote) {
+        dns_rules.push(json!({"domain": [host], "server": "dns_bootstrap"}));
+    }
+    if let Some(host) = extract_dns_host_if_domain(&sb_local) {
+        dns_rules.push(json!({"domain": [host], "server": "dns_bootstrap"}));
+    }
+    dns_rules.push(json!({
+        "outbound": ["proxy"],
+        "server": "dns_bootstrap"
+    }));
+    dns_rules.push(json!({
+        "outbound": ["direct"],
+        "server": "dns_local"
+    }));
+    dns_rules.push(json!({
+        "outbound": ["any"],
+        "server": "dns_bootstrap"
+    }));
+    dns_rules.push(json!({
+        "domain_suffix": ["msftconnecttest.com", "msftncsi.com"],
+        "server": "dns_bootstrap"
+    }));
+    if is_proxy_only_sys {
+        dns_rules.push(json!({
+            "domain_suffix": [
+                "ip-api.com",
+                "ipwho.is",
+                "freeipapi.com",
+                "myip.com",
+                "ipify.org",
+                "cp.cloudflare.com"
+            ],
+            "server": "dns_remote"
+        }));
+    }
+    dns_rules.extend(build_singbox_dns_rules(s, "dns_local", "dns_remote", true));
+
+    let mut dns_local_server = json!({"tag": "dns_local", "address": sb_local, "detour": "direct"});
+    if extract_dns_host_if_domain(&sb_local).is_some() {
+        dns_local_server["address_resolver"] = json!("dns_bootstrap");
+    }
+
     json!({
         "log": { "level": "fatal" },
         "experimental": {
             "clash_api": {
                 "external_controller": "127.0.0.1:9090"
             }
+        },
+        "dns": {
+            "servers": [
+                {"tag": "dns_remote", "address": sb_remote, "address_resolver": "dns_bootstrap", "detour": "proxy"},
+                dns_local_server,
+                {"tag": "dns_bootstrap", "address": sb_bootstrap, "detour": "direct"}
+            ],
+            "rules": dns_rules,
+            "final": if is_proxy_only_sys { "dns_local" } else { "dns_remote" },
+            "strategy": "ipv4_only",
+            "independent_cache": true
         },
         "inbounds": [{
             "type": "mixed",
@@ -2429,15 +2684,22 @@ pub fn tracker_config(port: u16) -> Value {
             "sniff": true,
             "sniff_override_destination": true
         }],
-        "outbounds": [{
-            "type": "socks",
-            "tag": "proxy",
-            "server": "127.0.0.1",
-            "server_port": port + 1,
-            "version": "5"
-        }],
+        "outbounds": [
+            {
+                "type": "socks",
+                "tag": "proxy",
+                "server": "127.0.0.1",
+                "server_port": xray_socks_port,
+                "version": "5"
+            },
+            {"type": "direct", "tag": "direct"},
+            {"type": "block", "tag": "block"},
+            {"type": "dns", "tag": "dns-out"}
+        ],
         "route": {
-            "final": "proxy"
+            "rules": rules,
+            "auto_detect_interface": true,
+            "final": if is_proxy_only_sys { "direct" } else { "proxy" }
         }
     })
 }
@@ -3794,6 +4056,12 @@ pub fn generate_xray_config(
     })];
 
     if is_proxy_only_sys {
+        // Dedicated forced-proxy inbound for `stat-tracker` per-app proxy rules
+        rules.push(json!({
+            "type": "field",
+            "inboundTag": ["tracker-proxy"],
+            "outboundTag": "proxy"
+        }));
         rules.push(json!({
             "type": "field",
             "domain": [
@@ -3887,13 +4155,24 @@ pub fn generate_xray_config(
             "queryStrategy": "UseIPv4"
         },
         "inbounds": if settings.is_some() {
-            vec![json!({
+            let mut inbs = vec![json!({
                 "listen": "127.0.0.1",
                 "port": port + 1,
                 "protocol": "socks",
                 "settings": { "udp": true },
                 "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-            })]
+            })];
+            if is_proxy_only_sys {
+                inbs.push(json!({
+                    "tag": "tracker-proxy",
+                    "listen": "127.0.0.1",
+                    "port": port + 2,
+                    "protocol": "socks",
+                    "settings": { "udp": true },
+                    "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
+                }));
+            }
+            inbs
         } else {
             vec![
                 json!({
@@ -4196,7 +4475,9 @@ mod tests {
             String::from_utf8_lossy(&out_xrb.stderr)
         );
 
-        // 5. Microsoft Store Muse process rule expands to Muse's sibling executables cleanly
+        // 5. Antigravity, Gemini, and Microsoft Store Muse process rules expand cleanly
+        //    to their helper executables and dedicated companion domains (without ever matching
+        //    shared msedgewebview2.exe), and stat-tracker enforces them in Xray Proxy mode.
         let muse_names = extract_process_names(
             r"C:\Program Files\WindowsApps\Facebook.Muse_7.19.0.0_x64__8xx8rvfyw5nnt\Muse.Root.exe",
         );
@@ -4204,6 +4485,111 @@ mod tests {
         assert!(muse_names.iter().any(|n| n == "Muse.ChromeHost.exe"));
         assert!(muse_names.iter().any(|n| n == "Muse.FileWorker.exe"));
         assert!(!muse_names.iter().any(|n| n.to_ascii_lowercase().contains("webview")));
+        let muse_domains = extract_process_companion_domains(
+            r"C:\Program Files\WindowsApps\Facebook.Muse_7.19.0.0_x64__8xx8rvfyw5nnt\Muse.Root.exe",
+        );
+        assert!(muse_domains.contains(&"metaaivm.com"));
+        assert!(muse_domains.contains(&"meta.ai"));
+        assert!(muse_domains.contains(&"muse.ai"));
+
+        let ag_names = extract_process_names(
+            r"C:\Users\sadra\AppData\Local\Programs\antigravity\Antigravity.exe",
+        );
+        assert!(ag_names.iter().any(|n| n == "Antigravity.exe"));
+        assert!(ag_names.iter().any(|n| n == "language_server.exe"));
+        assert!(ag_names.iter().any(|n| n == "agy-desktop-helper.exe"));
+        let ag_domains = extract_process_companion_domains("Antigravity.exe");
+        assert!(ag_domains.contains(&"cloudcode-pa.googleapis.com"));
+        assert!(ag_domains.contains(&"daily-cloudcode-pa.googleapis.com"));
+
+        let gem_names = extract_process_names(
+            r"C:\Users\sadra\AppData\Local\Google\Gemini\Gemini.exe",
+        );
+        assert!(gem_names.iter().any(|n| n == "Gemini.exe"));
+        assert!(gem_names.iter().any(|n| n == "GeminiConnector.exe"));
+        assert!(gem_names.iter().any(|n| n == "GeminiAppLauncher.exe"));
+        let gem_domains = extract_process_companion_domains("Gemini.exe");
+        assert!(gem_domains.contains(&"gemini.google.com"));
+        assert!(gem_domains.contains(&"geminiweb-pa.clients6.google.com"));
+
+        // 6. Validate stat-tracker (Xray Proxy mode) with Antigravity, Gemini, and Muse rules
+        //    under both Bypass Mode and Proxy-Only Mode with bundled sing-box + xray.
+        settings.routing_rules.push(RoutingRule {
+            id: "ag".into(),
+            pattern: r"C:\Users\sadra\AppData\Local\Programs\antigravity\Antigravity.exe".into(),
+            action: "bypass".into(),
+            enabled: true,
+            kind: "process".into(),
+        });
+        settings.routing_rules.push(RoutingRule {
+            id: "gem".into(),
+            pattern: r"C:\Users\sadra\AppData\Local\Google\Gemini\Gemini.exe".into(),
+            action: "bypass".into(),
+            enabled: true,
+            kind: "process".into(),
+        });
+        settings.routing_rules.push(RoutingRule {
+            id: "muse".into(),
+            pattern: r"C:\Program Files\WindowsApps\Facebook.Muse_7.19.0.0_x64__8xx8rvfyw5nnt\Muse.Root.exe".into(),
+            action: "bypass".into(),
+            enabled: true,
+            kind: "process".into(),
+        });
+        for proxy_only in [false, true] {
+            settings.proxy_only_mode = proxy_only;
+            let trk_cfg = generate_tracker_config(2080, Some(&settings), false);
+            assert_eq!(trk_cfg["dns"]["independent_cache"], true);
+            assert_eq!(
+                trk_cfg["outbounds"][0]["server_port"],
+                if proxy_only { 2082 } else { 2081 }
+            );
+            let trk_rules = trk_cfg["route"]["rules"].as_array().unwrap();
+            assert!(trk_rules.iter().any(|r| {
+                r["outbound"] == "direct"
+                    && r["process_name"]
+                        .as_array()
+                        .map_or(false, |a| a.iter().any(|n| n == "language_server.exe"))
+            }));
+            assert!(trk_rules.iter().any(|r| {
+                r["outbound"] == "direct"
+                    && r["domain_suffix"]
+                        .as_array()
+                        .map_or(false, |a| a.iter().any(|d| d == "metaaivm.com"))
+            }));
+            let p_trk = tmp.join(format!("vxray_test_tracker_{}.json", proxy_only));
+            std::fs::write(&p_trk, serde_json::to_string_pretty(&trk_cfg).unwrap()).unwrap();
+            let out_trk = std::process::Command::new(&sb_bin)
+                .args(["check", "-c", p_trk.to_str().unwrap()])
+                .output()
+                .expect("run sing-box tracker check");
+            let _ = std::fs::remove_file(&p_trk);
+            assert!(
+                out_trk.status.success(),
+                "sing-box tracker check failed (proxy_only={}): {}",
+                proxy_only,
+                String::from_utf8_lossy(&out_trk.stderr)
+            );
+
+            let (mut xr_po_cfg, _, _) =
+                generate_config(reality_link, 2080, Some(&settings), false).unwrap();
+            if let Some(obj) = xr_po_cfg.as_object_mut() {
+                obj.remove("__core__");
+            }
+            let p_xr_po = tmp.join(format!("vxray_test_xr_po_{}.json", proxy_only));
+            std::fs::write(&p_xr_po, serde_json::to_string_pretty(&xr_po_cfg).unwrap()).unwrap();
+            let out_xr_po = std::process::Command::new(&xr_bin)
+                .args(["run", "-test", "-c", p_xr_po.to_str().unwrap()])
+                .output()
+                .expect("run xray proxy-only -test");
+            let _ = std::fs::remove_file(&p_xr_po);
+            assert!(
+                out_xr_po.status.success(),
+                "xray proxy-only check failed (proxy_only={}): {}\n{}",
+                proxy_only,
+                String::from_utf8_lossy(&out_xr_po.stdout),
+                String::from_utf8_lossy(&out_xr_po.stderr)
+            );
+        }
     }
 
     #[test]

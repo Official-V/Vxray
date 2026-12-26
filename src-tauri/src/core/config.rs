@@ -2115,11 +2115,34 @@ fn extract_process_names(pattern: &str) -> Vec<String> {
     if image_name.is_empty() {
         return Vec::new();
     }
-    let mut names = vec![image_name.to_string()];
-    let lower = image_name.to_lowercase();
-    if lower != image_name {
-        names.push(lower);
+    let mut names = Vec::new();
+    let mut push_variants = |exe: &str| {
+        if !names.iter().any(|x: &String| x == exe) {
+            names.push(exe.to_string());
+        }
+        let lower = exe.to_lowercase();
+        if !names.iter().any(|x| x == &lower) {
+            names.push(lower);
+        }
+    };
+    push_variants(image_name);
+
+    // Microsoft Store multi-process apps ship sibling helper executables alongside their
+    // entry `.exe` inside the same WindowsApps package; match them together so split
+    // tunneling works cleanly without touching shared system processes like msedgewebview2.exe.
+    match image_name.to_ascii_lowercase().as_str() {
+        "muse.root.exe" | "muse.exe" | "muse.chromehost.exe" => {
+            push_variants("Muse.Root.exe");
+            push_variants("Muse.ChromeHost.exe");
+            push_variants("Muse.FileWorker.exe");
+        }
+        "whatsapp.root.exe" | "whatsapp.exe" => {
+            push_variants("WhatsApp.Root.exe");
+            push_variants("WhatsApp.exe");
+        }
+        _ => {}
     }
+
     names
 }
 
@@ -3191,6 +3214,46 @@ pub fn generate_mass_test_config(links: Vec<String>, start_port: u16) -> Value {
     generate_mass_test_config_with_ports(&entries)
 }
 
+/// Pre-resolves all unique non-IP hostnames across a batch of proxy links in parallel via the
+/// physical LAN gateway over UDP/53 so batch tests never depend on Windows `svchost.exe` DNS
+/// (which gets captured by Wintun `strict_route` or loops through a dead VPN tunnel).
+fn pre_resolve_unique_hosts(links: &[String]) -> std::collections::HashMap<String, String> {
+    let Some(gw) = get_physical_gateway_for_dns() else {
+        return std::collections::HashMap::new();
+    };
+    let mut unique_hosts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for link in links {
+        if let Some((host, _)) = extract_host_and_port(link) {
+            let h = host.trim().to_string();
+            if !h.is_empty() && !is_ip_address(&h) && seen.insert(h.to_ascii_lowercase()) {
+                unique_hosts.push(h);
+            }
+        }
+    }
+    if unique_hosts.is_empty() {
+        return std::collections::HashMap::new();
+    }
+
+    let mut resolved = std::collections::HashMap::with_capacity(unique_hosts.len());
+    std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(unique_hosts.len());
+        for host in &unique_hosts {
+            let gw_ref = gw.as_str();
+            handles.push(s.spawn(move || {
+                let ip = resolve_host_ipv4_via_udp(host, gw_ref);
+                (host.to_ascii_lowercase(), ip)
+            }));
+        }
+        for h in handles {
+            if let Ok((key, Some(ip))) = h.join() {
+                resolved.insert(key, ip);
+            }
+        }
+    });
+    resolved
+}
+
 pub fn generate_mass_test_config_with_ports(entries: &[(String, u16)]) -> Value {
     let mut inbounds = vec![];
     let mut outbounds = vec![
@@ -3220,7 +3283,32 @@ pub fn generate_mass_test_config_with_ports(entries: &[(String, u16)]) -> Value 
         }
     }
 
-    let local_dns = get_physical_gateway_for_dns().unwrap_or_else(|| "8.8.8.8".to_string());
+    let net_info = get_physical_network_info();
+    let physical_iface = net_info
+        .as_ref()
+        .map(|n| n.interface_alias.as_str())
+        .filter(|s| !s.is_empty());
+    let local_dns = net_info
+        .as_ref()
+        .and_then(|n| n.gateway_ip.clone())
+        .unwrap_or_else(|| "8.8.8.8".to_string());
+
+    // Pin the batch test process explicitly to the active physical NIC (e.g. "Wi-Fi") when
+    // known so that running a batch ping while TUN mode is active cannot accidentally pick
+    // the metric-0 Wintun adapter via auto_detect_interface.
+    let route = if let Some(iface) = physical_iface {
+        json!({
+            "rules": rules,
+            "default_interface": iface,
+            "final": "direct"
+        })
+    } else {
+        json!({
+            "rules": rules,
+            "auto_detect_interface": true,
+            "final": "direct"
+        })
+    };
 
     json!({
         "log": {"level": "fatal"},
@@ -3232,11 +3320,7 @@ pub fn generate_mass_test_config_with_ports(entries: &[(String, u16)]) -> Value 
         },
         "inbounds": inbounds,
         "outbounds": outbounds,
-        "route": {
-            "rules": rules,
-            "auto_detect_interface": true,
-            "final": "direct"
-        }
+        "route": route
     })
 }
 
@@ -3560,28 +3644,63 @@ pub fn generate_mass_xray_test_config_with_ports(entries: &[(String, u16)]) -> V
         .and_then(|n| n.gateway_ip.clone())
         .unwrap_or_else(|| "8.8.8.8".to_string());
 
+    // Pre-resolve every unique proxy server domain in parallel via the LAN gateway (just like
+    // single-server Xray tests do with `resolve_ip = true`) so Xray's VLESS/VMess/Trojan dialer
+    // never falls back to Windows `svchost.exe` DNS (which loops through Wintun / strict_route
+    // or hangs when the currently connected TUN VPN server is down).
+    let raw_links: Vec<String> = entries.iter().map(|(l, _)| l.clone()).collect();
+    let resolved_hosts = pre_resolve_unique_hosts(&raw_links);
+
     // Place a direct (freedom) outbound FIRST so Xray's internal DNS resolver sends UDP/53
-    // queries directly out the physical NIC rather than routing them through `proxy-0`
-    // (which causes an infinite DNS loop or total failure when `proxy-0` is a domain or dead).
+    // queries directly out the physical NIC rather than routing them through `proxy-0`.
     let direct_outbound = if let Some(iface) = physical_iface {
         json!({
             "protocol": "freedom",
             "tag": "direct",
+            "settings": { "domainStrategy": "UseIPv4" },
             "streamSettings": { "sockopt": { "interface": iface } }
         })
     } else {
-        json!({"protocol": "freedom", "tag": "direct"})
+        json!({
+            "protocol": "freedom",
+            "tag": "direct",
+            "settings": { "domainStrategy": "UseIPv4" }
+        })
     };
 
     let mut inbounds = vec![];
     let mut outbounds = vec![direct_outbound];
-    let mut rules = vec![];
+    let mut rules = vec![json!({
+        "type": "field",
+        "inboundTag": ["dns-local"],
+        "outboundTag": "direct"
+    })];
 
     for (i, (link, port)) in entries.iter().enumerate() {
         let tag = format!("proxy-{}", i);
-        if let Some((outbound, _)) =
+        if let Some((mut outbound, orig_addr)) =
             build_xray_proxy_outbound(link, &tag, false, false, physical_iface)
         {
+            // Substitute pre-resolved IPv4 into the outbound dial address while keeping TLS SNI /
+            // WS / XHTTP Host headers untouched as the original domain name.
+            if let Some(ip) = resolved_hosts.get(&orig_addr.to_ascii_lowercase()) {
+                if let Some(vnext) = outbound
+                    .get_mut("settings")
+                    .and_then(|s| s.get_mut("vnext"))
+                    .and_then(|v| v.as_array_mut())
+                    .and_then(|arr| arr.first_mut())
+                {
+                    vnext["address"] = json!(ip);
+                } else if let Some(srv) = outbound
+                    .get_mut("settings")
+                    .and_then(|s| s.get_mut("servers"))
+                    .and_then(|v| v.as_array_mut())
+                    .and_then(|arr| arr.first_mut())
+                {
+                    srv["address"] = json!(ip);
+                }
+            }
+
             let in_tag = format!("in-{}", i);
             inbounds.push(json!({
                 "tag": in_tag,
@@ -3610,6 +3729,7 @@ pub fn generate_mass_xray_test_config_with_ports(entries: &[(String, u16)]) -> V
     json!({
         "log": { "loglevel": "none" },
         "dns": {
+            "tag": "dns-local",
             "servers": dns_servers,
             "queryStrategy": "UseIPv4"
         },
@@ -4042,6 +4162,48 @@ mod tests {
             String::from_utf8_lossy(&out_xr.stdout),
             String::from_utf8_lossy(&out_xr.stderr)
         );
+
+        // 4. Validate batch sing-box and batch Xray latency test configs with bundled cores
+        let sb_batch = generate_mass_test_config_with_ports(&[(ws_link.to_string(), 39401)]);
+        let p_sbb = tmp.join("vxray_test_sb_batch.json");
+        std::fs::write(&p_sbb, serde_json::to_string_pretty(&sb_batch).unwrap()).unwrap();
+        let out_sbb = std::process::Command::new(&sb_bin)
+            .args(["check", "-c", p_sbb.to_str().unwrap()])
+            .output()
+            .expect("run sing-box batch check");
+        let _ = std::fs::remove_file(&p_sbb);
+        assert!(
+            out_sbb.status.success(),
+            "sing-box batch check failed: {}",
+            String::from_utf8_lossy(&out_sbb.stderr)
+        );
+
+        let xr_batch = generate_mass_xray_test_config_with_ports(&[(reality_link.to_string(), 39402)]);
+        assert_eq!(xr_batch["dns"]["tag"], "dns-local");
+        assert_eq!(xr_batch["routing"]["rules"][0]["inboundTag"], json!(["dns-local"]));
+        assert_eq!(xr_batch["routing"]["rules"][0]["outboundTag"], "direct");
+        let p_xrb = tmp.join("vxray_test_xr_batch.json");
+        std::fs::write(&p_xrb, serde_json::to_string_pretty(&xr_batch).unwrap()).unwrap();
+        let out_xrb = std::process::Command::new(&xr_bin)
+            .args(["run", "-test", "-c", p_xrb.to_str().unwrap()])
+            .output()
+            .expect("run xray batch -test");
+        let _ = std::fs::remove_file(&p_xrb);
+        assert!(
+            out_xrb.status.success(),
+            "xray batch check failed: {}\n{}",
+            String::from_utf8_lossy(&out_xrb.stdout),
+            String::from_utf8_lossy(&out_xrb.stderr)
+        );
+
+        // 5. Microsoft Store Muse process rule expands to Muse's sibling executables cleanly
+        let muse_names = extract_process_names(
+            r"C:\Program Files\WindowsApps\Facebook.Muse_7.19.0.0_x64__8xx8rvfyw5nnt\Muse.Root.exe",
+        );
+        assert!(muse_names.iter().any(|n| n == "Muse.Root.exe"));
+        assert!(muse_names.iter().any(|n| n == "Muse.ChromeHost.exe"));
+        assert!(muse_names.iter().any(|n| n == "Muse.FileWorker.exe"));
+        assert!(!muse_names.iter().any(|n| n.to_ascii_lowercase().contains("webview")));
     }
 
     #[test]

@@ -404,6 +404,7 @@ async function initApp() {
     const payload = event && event.payload;
     if (!payload || payload.runId !== activePingRunId || !activePingGroupKey) return;
     activePingAnswered.add(payload.link);
+    activePingResults.set(payload.link, payload.latency);
     updateGroupLatencyUi(activePingGroupKey, payload.link, payload.latency);
   }).catch(e => console.error('could not subscribe to latency-result:', e));
 
@@ -1137,7 +1138,13 @@ function createServerItem(serverData, groupKey) {
   const latencyEl = document.createElement('div');
   latencyEl.className = 'server-latency';
   latencyEl.id = `latency-${hashCode(link)}`;
-  updateLatencyDisplay(latencyEl, latency, { animate: false });
+  if (activePingGroupKey === groupKey && activePingResults.has(link)) {
+    updateLatencyDisplay(latencyEl, activePingResults.get(link), { animate: false });
+  } else if (activePingGroupKey === groupKey && activePingLinks.has(link)) {
+    updateLatencyDisplay(latencyEl, '__loading__', { animate: false });
+  } else {
+    updateLatencyDisplay(latencyEl, latency, { animate: false });
+  }
 
   // TCP ping lives in its own chip rather than as a second number in the one above. The two
   // measure different things -- reachability of the server versus speed of a request through
@@ -2207,6 +2214,8 @@ const GROUP_STOP_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fil
 let activePingRunId = 0;
 let activePingGroupKey = null;
 let activePingAnswered = new Set();
+let activePingLinks = new Set();
+let activePingResults = new Map();
 
 function setGroupPingBtnVisual(btn, isActive) {
   if (!btn) return;
@@ -2239,6 +2248,8 @@ function stopActiveGroupPing() {
   activePingRunId++;
   activePingGroupKey = null;
   activePingAnswered = new Set();
+  activePingLinks = new Set();
+  activePingResults = new Map();
   testingActive = false;
   shouldStopTesting = true;
   invoke('cancel_latency_tests').catch(() => {});
@@ -2542,6 +2553,8 @@ async function pingGroup(groupKey) {
   const runId = ++activePingRunId;
   activePingGroupKey = groupKey;
   activePingAnswered = new Set();
+  activePingLinks = new Set(links);
+  activePingResults = new Map();
   testingActive = true;
   shouldStopTesting = false;
   updateGroupPingBtnByKey(groupKey, true);
@@ -2552,16 +2565,20 @@ async function pingGroup(groupKey) {
 
     const parsed = typeof results === 'string' ? JSON.parse(results) : results;
     for (const [link, latency] of Object.entries(parsed)) {
-      if (!activePingAnswered.has(link)) {
+      if (!activePingAnswered.has(link) || (latency > 0 && (activePingResults.get(link) || -1) <= 0)) {
         activePingAnswered.add(link);
+        activePingResults.set(link, latency);
         updateGroupLatencyUi(groupKey, link, latency);
       }
     }
   } catch (e) {
+    console.error('Multi-server latency test failed:', e);
+    log(`Latency test error: ${e}`);
     if (runId !== activePingRunId) return;
     links.forEach(link => {
       if (!activePingAnswered.has(link)) {
         activePingAnswered.add(link);
+        activePingResults.set(link, -1);
         updateGroupLatencyUi(groupKey, link, -1);
       }
     });
@@ -2570,6 +2587,8 @@ async function pingGroup(groupKey) {
       clearLoadingSpinnersInGroup(groupKey, activePingAnswered);
       updateGroupPingBtnByKey(groupKey, false);
       activePingGroupKey = null;
+      activePingLinks = new Set();
+      activePingResults = new Map();
       testingActive = false;
       shouldStopTesting = false;
     }
@@ -2600,20 +2619,34 @@ async function tcpPingGroup(groupKey) {
     const links = [];
     items.forEach(item => {
       links.push(item.dataset.link);
-      updateTcpLatencyUi(item.dataset.link, '__loading__');
+      const latEl = item.querySelector('.server-latency.tcp');
+      if (latEl) updateTcpLatencyDisplay(latEl, '__loading__', { animate: true });
     });
 
     const results = await invoke('test_all_tcp_ping', { links });
     const parsed = typeof results === 'string' ? JSON.parse(results) : results;
     const answered = new Set();
 
+    const updateGroupTcp = (link, ms) => {
+      let matched = false;
+      groupEl.querySelectorAll('.server-item').forEach(item => {
+        if (item.dataset.link !== link) return;
+        const latEl = item.querySelector('.server-latency.tcp');
+        if (latEl) {
+          updateTcpLatencyDisplay(latEl, ms, { animate: true });
+          matched = true;
+        }
+      });
+      if (!matched) updateTcpLatencyUi(link, ms);
+    };
+
     for (const [link, ms] of Object.entries(parsed)) {
       answered.add(link);
-      updateTcpLatencyUi(link, ms);
+      updateGroupTcp(link, ms);
     }
     items.forEach(item => {
       if (answered.has(item.dataset.link)) return;
-      const latEl = document.getElementById(`tcp-latency-${hashCode(item.dataset.link)}`);
+      const latEl = item.querySelector('.server-latency.tcp');
       if (latEl && isElementLoading(latEl)) {
         updateTcpLatencyDisplay(latEl, -1, { animate: true });
       }
@@ -4107,11 +4140,19 @@ function renderRecommendedInto(host, mode, apps) {
   });
 }
 
-// The duplicate check only needs to recognise the same install twice, and the catalog
-// stores full paths, so it compares those -- case and slash direction are the only things
-// that differ between the same file written two ways.
+// Match process rules by executable basename when both end in `.exe` (matching the backend's
+// `reconcile_process_rules`), so Microsoft Store and versioned apps (Muse, WhatsApp, Discord)
+// stay recognized as "Added" even after their version folder updates.
 function sameExePath(a, b) {
-  return (a || '').toLowerCase().replace(/\//g, '\\') === (b || '').toLowerCase().replace(/\//g, '\\');
+  const normA = (a || '').toLowerCase().replace(/\//g, '\\').trim();
+  const normB = (b || '').toLowerCase().replace(/\//g, '\\').trim();
+  if (normA === normB) return true;
+  if (normA.endsWith('.exe') && normB.endsWith('.exe')) {
+    const baseA = normA.split('\\').pop();
+    const baseB = normB.split('\\').pop();
+    return !!baseA && baseA === baseB;
+  }
+  return false;
 }
 
 function escapeHtml(s) {

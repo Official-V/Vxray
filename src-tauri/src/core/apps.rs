@@ -25,17 +25,22 @@ struct CatalogApp {
 }
 
 const CATALOG: &[CatalogApp] = &[
-    // Chat
+    // Chat & Social (includes Microsoft Store / MSIX desktop apps)
     CatalogApp { name: "Telegram", exe_names: &["Telegram.exe"], subpaths: &["Telegram Desktop\\Telegram.exe"] },
     CatalogApp { name: "Discord", exe_names: &["Discord.exe"], subpaths: &["Discord\\app-*\\Discord.exe"] },
+    CatalogApp { name: "Muse", exe_names: &["Muse.Root.exe", "Muse.exe"], subpaths: &[] },
+    CatalogApp { name: "WhatsApp", exe_names: &["WhatsApp.exe", "WhatsApp.Root.exe"], subpaths: &["WhatsApp\\WhatsApp.exe"] },
+    CatalogApp { name: "Instagram", exe_names: &["Instagram.exe", "Instagram.Root.exe"], subpaths: &[] },
     CatalogApp { name: "WeChat", exe_names: &["WeChat.exe"], subpaths: &["Tencent\\WeChat\\WeChat.exe"] },
     CatalogApp { name: "QQ", exe_names: &["QQ.exe"], subpaths: &["Tencent\\QQ\\Bin\\QQ.exe"] },
     CatalogApp { name: "Zoom", exe_names: &["Zoom.exe"], subpaths: &["Zoom\\bin\\Zoom.exe"] },
     CatalogApp { name: "Skype", exe_names: &["Skype.exe"], subpaths: &["Skype\\Phone\\Skype.exe"] },
     CatalogApp { name: "Microsoft Teams", exe_names: &["ms-teams.exe"], subpaths: &["Microsoft\\Teams\\ms-teams.exe"] },
-    CatalogApp { name: "WhatsApp", exe_names: &["WhatsApp.exe"], subpaths: &["WhatsApp\\WhatsApp.exe"] },
     CatalogApp { name: "Signal", exe_names: &["signal.exe"], subpaths: &["Signal\\signal.exe"] },
     CatalogApp { name: "Element", exe_names: &["Element.exe"], subpaths: &["Element\\Element.exe"] },
+    // AI Assistants
+    CatalogApp { name: "ChatGPT", exe_names: &["ChatGPT.exe", "ChatGPT Classic.exe"], subpaths: &[] },
+    CatalogApp { name: "Claude", exe_names: &["Claude.exe"], subpaths: &["AnthropicClaude\\Claude.exe"] },
     // Browsers -- a user bypassing the VPN often wants these on the local network
     CatalogApp { name: "Chrome", exe_names: &["chrome.exe"], subpaths: &["Google\\Chrome\\Application\\chrome.exe"] },
     CatalogApp { name: "Firefox", exe_names: &["firefox.exe"], subpaths: &["Mozilla Firefox\\firefox.exe"] },
@@ -67,6 +72,7 @@ const CATALOG: &[CatalogApp] = &[
     CatalogApp { name: "GeForce NOW", exe_names: &["GeForceNOWStreamer.exe"], subpaths: &["NVIDIA Corporation\\GeForceNOW\\GeForceNOWStreamer.exe"] },
     // Media
     CatalogApp { name: "Spotify", exe_names: &["Spotify.exe"], subpaths: &["Spotify\\Spotify.exe"] },
+    CatalogApp { name: "Apple Music", exe_names: &["AppleMusic.exe"], subpaths: &[] },
     CatalogApp { name: "VLC", exe_names: &["vlc.exe"], subpaths: &["VideoLAN\\VLC\\vlc.exe"] },
 ];
 
@@ -173,33 +179,68 @@ fn uninstall_install_dirs() -> Vec<PathBuf> {
 /// Records every executable reachable from `dir` within `depth` levels, keyed by
 /// lowercased file name.
 ///
-/// One walk is shared by the whole catalog rather than scanning per application, which is
-/// what keeps the "recommended apps" lookup from reading the same install trees twenty
-/// times. The entry cap bounds a key whose InstallLocation points somewhere enormous --
-/// an installer that recorded a whole drive would otherwise make this a full walk.
-fn collect_exes(dir: &Path, depth: u8, out: &mut std::collections::HashMap<String, PathBuf>) {
-    const MAX_ENTRIES: usize = 3000;
+/// One walk is shared by the whole catalog rather than scanning per application. Both a
+/// found-exe cap AND a visited-entry cap bound the walk so an installer whose
+/// `InstallLocation` points at a huge tree (e.g. a drive root, `Program Files`, or a game
+/// assets folder with 100k textures) can never stall the scan for tens of seconds.
+fn collect_exes(
+    dir: &Path,
+    depth: u8,
+    visited: &mut usize,
+    out: &mut std::collections::HashMap<String, PathBuf>,
+) {
+    const MAX_EXES: usize = 3000;
+    const MAX_VISITED: usize = 12_000;
+    if out.len() > MAX_EXES || *visited > MAX_VISITED {
+        return;
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
     };
     for entry in entries.flatten() {
-        if out.len() > MAX_ENTRIES {
+        *visited += 1;
+        if out.len() > MAX_EXES || *visited > MAX_VISITED {
             return;
         }
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path.is_file() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_file() {
             if name.to_ascii_lowercase().ends_with(".exe") {
                 out.entry(name.to_ascii_lowercase())
                     .or_insert_with(|| path.clone());
             }
-        } else if depth > 0 {
-            collect_exes(&path, depth - 1, out);
+        } else if ft.is_dir() && depth > 0 {
+            let lower = name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "node_modules" | ".git" | "cache" | "caches" | "temp" | "tmp" | "logs" | "locales"
+            ) {
+                continue;
+            }
+            collect_exes(&path, depth - 1, visited, out);
         }
     }
+}
+
+fn is_too_broad_install_dir(dir: &Path) -> bool {
+    let s = dir.to_string_lossy().trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    if s.len() <= 2 && s.ends_with(':') {
+        return true;
+    }
+    matches!(
+        s.as_str(),
+        "c:\\program files"
+            | "c:\\program files (x86)"
+            | "c:\\windows"
+            | "c:\\users"
+            | "c:\\programdata"
+    )
 }
 
 pub const APP_CACHE_MAX_AGE_SECS: u64 = 24 * 60 * 60;
@@ -271,25 +312,112 @@ pub fn cached_apps() -> Vec<DetectedApp> {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
+/// Extracts relative `.exe` paths from `<Application ... Executable="...">` tags in a
+/// Microsoft Store / MSIX `AppxManifest.xml` file without pulling in an XML parser crate.
+fn parse_appx_manifest_executables(manifest_xml: &str) -> Vec<String> {
+    let mut exes = Vec::new();
+    let mut rest = manifest_xml;
+    while let Some(app_pos) = rest.find("<Application") {
+        rest = &rest[app_pos + "<Application".len()..];
+        let Some(tag_end) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..tag_end];
+        if let Some(exe_pos) = tag.find("Executable=") {
+            let after = &tag[exe_pos + "Executable=".len()..];
+            let quote = after.chars().next();
+            if let Some(q @ ('"' | '\'')) = quote {
+                let inner = &after[1..];
+                if let Some(end_q) = inner.find(q) {
+                    let val = inner[..end_q].trim();
+                    if val.to_ascii_lowercase().ends_with(".exe")
+                        && !exes.iter().any(|x: &String| x.eq_ignore_ascii_case(val))
+                    {
+                        exes.push(val.to_string());
+                    }
+                }
+            }
+        }
+        rest = &rest[tag_end + 1..];
+    }
+    exes
+}
+
+/// Discovers executables installed via Microsoft Store / MSIX packages by reading the
+/// user-readable AppModel repository registry and each package's `AppxManifest.xml`.
+///
+/// Listing `C:\Program Files\WindowsApps` directly fails with Access Denied under Windows'
+/// TrustedInstaller ACL, and `GetOpenFileNameW` cannot browse into it either, whereas each
+/// individual package root recorded in AppModel IS readable by normal users.
+#[cfg(not(windows))]
+fn collect_store_app_exes(_out: &mut std::collections::HashMap<String, PathBuf>) {}
+
+#[cfg(windows)]
+fn collect_store_app_exes(out: &mut std::collections::HashMap<String, PathBuf>) {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    const APPMODEL_PACKAGES: &str =
+        "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(packages) = hkcu.open_subkey(APPMODEL_PACKAGES) else {
+        return;
+    };
+
+    for pkg_name in packages.enum_keys().flatten() {
+        let Ok(sub) = packages.open_subkey(&pkg_name) else {
+            continue;
+        };
+        let Ok(root_str) = sub.get_value::<String, _>("PackageRootFolder") else {
+            continue;
+        };
+        let root_trimmed = root_str.trim();
+        if root_trimmed.is_empty() {
+            continue;
+        }
+        let root = PathBuf::from(root_trimmed);
+        let manifest_path = root.join("AppxManifest.xml");
+        let Ok(manifest_xml) = std::fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        for rel_exe in parse_appx_manifest_executables(&manifest_xml) {
+            let full = root.join(&rel_exe);
+            if full.is_file() {
+                if let Some(base) = full.file_name().and_then(|n| n.to_str()) {
+                    out.entry(base.to_ascii_lowercase()).or_insert(full);
+                }
+            }
+        }
+    }
+}
+
 fn cache_path() -> Option<std::path::PathBuf> {
     let mut p = dirs::config_dir()?;
     p.push("Vxray");
     p.push("data");
-    p.push("detected_apps.json");
+    // Bumped to v2 so installations upgrading from Win32-only detection immediately rescan
+    // and pick up Microsoft Store apps (Muse, WhatsApp Store, Xbox App, etc.).
+    p.push("detected_apps_v2.json");
     Some(p)
 }
 
 fn save_cache(apps: &[DetectedApp]) -> Result<(), String> {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let path = cache_path().ok_or_else(|| "no config directory".to_string())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let bytes = serde_json::to_vec(apps).map_err(|e| e.to_string())?;
-    // Write to a sibling and rename so a crash mid-write cannot leave a truncated file that
-    // the next launch would read as an empty list.
-    let tmp = path.with_extension("json.tmp");
+    // Write to a unique sibling and rename so concurrent scans or crashes cannot collide or
+    // leave a truncated file.
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     Ok(())
 }
 
@@ -321,13 +449,18 @@ fn detect_impl() -> Vec<DetectedApp> {
         }
     }
 
-    // Pass 2: the installer-recorded locations, which catch installs outside the fixed
-    // roots. Catalog entries already found keep their canonical path. Depth 4 reaches the
-    // real game binaries -- Fortnite and VALORANT sit four levels below the recorded
-    // InstallLocation, and depth 2 found only the launcher.
+    // Pass 2: Microsoft Store / MSIX packages from the Windows AppModel registry (which
+    // catches Muse, Store WhatsApp, Xbox App, Claude, ChatGPT, Apple Music, etc. inside the
+    // ACL-protected WindowsApps folder) + installer-recorded Win32 locations (bounded so broad
+    // registry paths never stall the scan).
     let mut by_name: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+    collect_store_app_exes(&mut by_name);
+    let mut visited: usize = 0;
     for dir in uninstall_install_dirs() {
-        collect_exes(&dir, 4, &mut by_name);
+        if is_too_broad_install_dir(&dir) {
+            continue;
+        }
+        collect_exes(&dir, 4, &mut visited, &mut by_name);
     }
     for app in CATALOG {
         if found.iter().any(|d| d.name == app.name) {
@@ -518,5 +651,21 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn parse_appx_manifest_extracts_store_executables() {
+        let sample = r#"
+            <Package>
+              <Properties><DisplayName>Muse</DisplayName></Properties>
+              <Applications>
+                <Application Id="App" Executable="Muse.Root.exe" EntryPoint="Windows.FullTrustApplication" />
+                <Application Id="ChromeHost" Executable="Muse.ChromeHost.exe" EntryPoint="Windows.FullTrustApplication" />
+                <Application Id="Dup" Executable="muse.root.exe" />
+              </Applications>
+            </Package>
+        "#;
+        let exes = parse_appx_manifest_executables(sample);
+        assert_eq!(exes, vec!["Muse.Root.exe", "Muse.ChromeHost.exe"]);
     }
 }

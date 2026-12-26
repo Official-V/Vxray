@@ -1643,70 +1643,111 @@ pub async fn test_all_latency(
     let sb_exe = format!("sing-box{}", crate::core::manager::EXE_EXT);
     let xr_exe = format!("xray{}", crate::core::manager::EXE_EXT);
 
-    let mut sb_guard = BatchCoreGuard::empty();
-    let mut first_sb_port: Option<u16> = None;
-    if !sb_entries.is_empty() {
-        let sb_config = crate::core::config::generate_mass_test_config_with_ports(&sb_entries);
-        first_sb_port = sb_config
-            .get("inbounds")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|ib| ib.get("listen_port"))
-            .and_then(|p| p.as_u64())
-            .map(|p| p as u16);
-        if first_sb_port.is_some() {
-            sb_guard = BatchCoreGuard::spawn(
-                &bin_dir,
-                &data_dir,
-                &sb_exe,
-                &format!("test_sb_mass_{}.json", my_gen),
-                &sb_config,
-            );
-        }
-    }
+    // Build configs (including parallel LAN DNS pre-resolution for Xray) and spawn both batch
+    // processes on a blocking thread so the Tokio async runtime / UI IPC thread never stalls.
+    let sb_entries_for_spawn = sb_entries.clone();
+    let xr_entries_for_spawn = xr_entries.clone();
+    let bin_dir_spawn = bin_dir.clone();
+    let data_dir_spawn = data_dir.clone();
+    let (mut sb_guard, sb_ports_check, mut xray_guard, xr_ports_check) =
+        tokio::task::spawn_blocking(move || {
+            let mut sb_g = BatchCoreGuard::empty();
+            let mut sb_check: Option<(u16, u16)> = None;
+            if !sb_entries_for_spawn.is_empty() {
+                let sb_config =
+                    crate::core::config::generate_mass_test_config_with_ports(&sb_entries_for_spawn);
+                if let Some(arr) = sb_config.get("inbounds").and_then(|v| v.as_array()) {
+                    let first = arr
+                        .first()
+                        .and_then(|ib| ib.get("listen_port"))
+                        .and_then(|p| p.as_u64())
+                        .map(|p| p as u16);
+                    let last = arr
+                        .last()
+                        .and_then(|ib| ib.get("listen_port"))
+                        .and_then(|p| p.as_u64())
+                        .map(|p| p as u16);
+                    if let (Some(f), Some(l)) = (first, last) {
+                        sb_check = Some((f, l));
+                        sb_g = BatchCoreGuard::spawn(
+                            &bin_dir_spawn,
+                            &data_dir_spawn,
+                            &sb_exe,
+                            &format!("test_sb_mass_{}.json", my_gen),
+                            &sb_config,
+                        );
+                    }
+                }
+            }
 
-    let mut xray_guard = BatchCoreGuard::empty();
-    let mut first_xray_port: Option<u16> = None;
-    if !xr_entries.is_empty() {
-        let xr_config = crate::core::config::generate_mass_xray_test_config_with_ports(&xr_entries);
-        first_xray_port = xr_config
-            .get("inbounds")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|ib| ib.get("port"))
-            .and_then(|p| p.as_u64())
-            .map(|p| p as u16);
-        if first_xray_port.is_some() {
-            xray_guard = BatchCoreGuard::spawn(
-                &bin_dir,
-                &data_dir,
-                &xr_exe,
-                &format!("test_xr_mass_{}.json", my_gen),
-                &xr_config,
-            );
-        }
-    }
+            let mut xr_g = BatchCoreGuard::empty();
+            let mut xr_check: Option<(u16, u16)> = None;
+            if !xr_entries_for_spawn.is_empty() {
+                let xr_config = crate::core::config::generate_mass_xray_test_config_with_ports(
+                    &xr_entries_for_spawn,
+                );
+                if let Some(arr) = xr_config.get("inbounds").and_then(|v| v.as_array()) {
+                    let first = arr
+                        .first()
+                        .and_then(|ib| ib.get("port"))
+                        .and_then(|p| p.as_u64())
+                        .map(|p| p as u16);
+                    let last = arr
+                        .last()
+                        .and_then(|ib| ib.get("port"))
+                        .and_then(|p| p.as_u64())
+                        .map(|p| p as u16);
+                    if let (Some(f), Some(l)) = (first, last) {
+                        xr_check = Some((f, l));
+                        xr_g = BatchCoreGuard::spawn(
+                            &bin_dir_spawn,
+                            &data_dir_spawn,
+                            &xr_exe,
+                            &format!("test_xr_mass_{}.json", my_gen),
+                            &xr_config,
+                        );
+                    }
+                }
+            }
 
-    // Wait concurrently for both batch processes to open their first inbound ports,
-    // aborting immediately if a child exits/crashes or the user cancels.
+            (sb_g, sb_check, xr_g, xr_check)
+        })
+        .await
+        .unwrap_or_else(|_| (BatchCoreGuard::empty(), None, BatchCoreGuard::empty(), None));
+
+    // Wait concurrently for both batch processes to open BOTH their first and last inbound ports
+    // (avoiding a startup race where port 0 binds before ports 1..N are listening), aborting
+    // immediately if a child crashes or the user cancels.
     let mut sb_ready = sb_entries.is_empty();
     let mut xr_ready = xr_entries.is_empty();
-    for _ in 0..60 {
+    for _ in 0..70 {
         if *cancel_rx.borrow() != my_gen {
             break;
         }
         if !sb_ready {
             if sb_guard.has_exited() {
                 // Crashed on startup — don't waste remaining readiness budget
-            } else if let Some(p) = first_sb_port {
-                sb_ready = std::net::TcpStream::connect(("127.0.0.1", p)).is_ok();
+            } else if let Some((first_p, last_p)) = sb_ports_check {
+                let f_ok = tokio::net::TcpStream::connect(("127.0.0.1", first_p)).await.is_ok();
+                let l_ok = if first_p == last_p {
+                    f_ok
+                } else {
+                    tokio::net::TcpStream::connect(("127.0.0.1", last_p)).await.is_ok()
+                };
+                sb_ready = f_ok && l_ok;
             }
         }
         if !xr_ready {
             if xray_guard.has_exited() {
                 // Crashed on startup — don't waste remaining readiness budget
-            } else if let Some(p) = first_xray_port {
-                xr_ready = std::net::TcpStream::connect(("127.0.0.1", p)).is_ok();
+            } else if let Some((first_p, last_p)) = xr_ports_check {
+                let f_ok = tokio::net::TcpStream::connect(("127.0.0.1", first_p)).await.is_ok();
+                let l_ok = if first_p == last_p {
+                    f_ok
+                } else {
+                    tokio::net::TcpStream::connect(("127.0.0.1", last_p)).await.is_ok()
+                };
+                xr_ready = f_ok && l_ok;
             }
         }
         let sb_done = sb_ready || sb_guard.has_exited();
@@ -1732,26 +1773,36 @@ pub async fn test_all_latency(
     }
 
     if *cancel_rx.borrow() != my_gen {
-        drop(sb_guard);
-        drop(xray_guard);
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(sb_guard);
+            drop(xray_guard);
+        })
+        .await;
         return Ok(serde_json::Value::Object(results));
     }
 
-    // Bound simultaneous ping probes so large subscriptions don't overwhelm the router/ISP.
-    let ping_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
-    let mut tasks = vec![];
+    // Bound simultaneous ping probes cleanly (6 concurrent) so shared proxy servers and
+    // residential ISPs don't drop burst TLS handshakes while still finishing ~23 servers fast.
+    let ping_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+    let mut sb_tasks = vec![];
+    let mut xr_tasks = vec![];
+    let sb_used_batch = sb_ready && !sb_entries.is_empty();
+    let xr_used_batch = xr_ready && !xr_entries.is_empty();
 
-    if sb_ready && !sb_entries.is_empty() {
-        for (link, port) in sb_entries {
+    if sb_used_batch {
+        for (link, port) in &sb_entries {
+            let link = link.clone();
+            let port = *port;
             let sem = ping_sem.clone();
             let app_h = app.clone();
             let rx = BATCH_GEN_TX.subscribe();
-            let task = tokio::spawn(async move {
+            sb_tasks.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await.ok();
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
-                let latency = real_delay_ping_cancellable(port, false, Some((my_gen, rx.clone()))).await;
+                let latency =
+                    real_delay_ping_cancellable(port, false, Some((my_gen, rx.clone()))).await;
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
@@ -1760,25 +1811,26 @@ pub async fn test_all_latency(
                     serde_json::json!({ "runId": run_id, "link": link, "latency": latency }),
                 );
                 (link, Some(latency))
-            });
-            tasks.push(task);
+            }));
         }
     } else if !sb_entries.is_empty() {
         // Batch sing-box failed to bind (e.g. a malformed node); fall back to isolated per-link probes
-        drop(sb_guard);
-        sb_guard = BatchCoreGuard::empty();
-        for (link, _) in sb_entries {
+        let old = std::mem::replace(&mut sb_guard, BatchCoreGuard::empty());
+        let _ = tokio::task::spawn_blocking(move || drop(old)).await;
+        for (link, _) in &sb_entries {
+            let link = link.clone();
             let bd = bin_dir.clone();
             let dd = data_dir.clone();
             let sem = ping_sem.clone();
             let app_h = app.clone();
             let rx = BATCH_GEN_TX.subscribe();
-            let task = tokio::spawn(async move {
+            sb_tasks.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await.ok();
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
-                let latency = do_single_ping(link.clone(), bd, dd, false, Some((my_gen, rx.clone()))).await;
+                let latency =
+                    do_single_ping(link.clone(), bd, dd, false, Some((my_gen, rx.clone()))).await;
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
@@ -1787,22 +1839,24 @@ pub async fn test_all_latency(
                     serde_json::json!({ "runId": run_id, "link": link, "latency": latency }),
                 );
                 (link, Some(latency))
-            });
-            tasks.push(task);
+            }));
         }
     }
 
-    if xr_ready && !xr_entries.is_empty() {
-        for (link, port) in xr_entries {
+    if xr_used_batch {
+        for (link, port) in &xr_entries {
+            let link = link.clone();
+            let port = *port;
             let sem = ping_sem.clone();
             let app_h = app.clone();
             let rx = BATCH_GEN_TX.subscribe();
-            let task = tokio::spawn(async move {
+            xr_tasks.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await.ok();
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
-                let latency = real_delay_ping_cancellable(port, false, Some((my_gen, rx.clone()))).await;
+                let latency =
+                    real_delay_ping_cancellable(port, false, Some((my_gen, rx.clone()))).await;
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
@@ -1811,26 +1865,27 @@ pub async fn test_all_latency(
                     serde_json::json!({ "runId": run_id, "link": link, "latency": latency }),
                 );
                 (link, Some(latency))
-            });
-            tasks.push(task);
+            }));
         }
     } else if !xr_entries.is_empty() {
-        // Batch Xray config failed to bind (e.g. a malformed node in the subscription);
-        // fall back cleanly to isolated per-link probes so valid nodes still get pings.
-        drop(xray_guard);
-        xray_guard = BatchCoreGuard::empty();
-        for (link, _) in xr_entries {
+        // Batch Xray config failed to bind; fall back cleanly to isolated per-link probes.
+        let old = std::mem::replace(&mut xray_guard, BatchCoreGuard::empty());
+        let _ = tokio::task::spawn_blocking(move || drop(old)).await;
+        for (link, _) in &xr_entries {
+            let link = link.clone();
             let bd = bin_dir.clone();
             let dd = data_dir.clone();
             let sem = ping_sem.clone();
             let app_h = app.clone();
             let rx = BATCH_GEN_TX.subscribe();
-            let task = tokio::spawn(async move {
+            xr_tasks.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await.ok();
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
-                let latency = do_single_ping(link.clone(), bd, dd, force_xray, Some((my_gen, rx.clone()))).await;
+                let latency =
+                    do_single_ping(link.clone(), bd, dd, force_xray, Some((my_gen, rx.clone())))
+                        .await;
                 if *rx.borrow() != my_gen {
                     return (link, None);
                 }
@@ -1839,14 +1894,19 @@ pub async fn test_all_latency(
                     serde_json::json!({ "runId": run_id, "link": link, "latency": latency }),
                 );
                 (link, Some(latency))
-            });
-            tasks.push(task);
+            }));
         }
     }
 
+    let mut sb_successes = 0usize;
+    let mut xr_successes = 0usize;
     let mut stats_updated = false;
-    for task in tasks {
+
+    for task in sb_tasks {
         if let Ok((link, Some(latency))) = task.await {
+            if latency > 0 {
+                sb_successes += 1;
+            }
             results.insert(link.clone(), serde_json::json!(latency));
             if latency > 0 {
                 let mut s = settings.lock().unwrap();
@@ -1863,12 +1923,129 @@ pub async fn test_all_latency(
             }
         }
     }
+    for task in xr_tasks {
+        if let Ok((link, Some(latency))) = task.await {
+            if latency > 0 {
+                xr_successes += 1;
+            }
+            results.insert(link.clone(), serde_json::json!(latency));
+            if latency > 0 {
+                let mut s = settings.lock().unwrap();
+                let stat = s
+                    .settings
+                    .stats
+                    .entry(link)
+                    .or_insert_with(crate::core::settings::ServerStats::default);
+                stat.ping_history.push(latency as u64);
+                if stat.ping_history.len() > 30 {
+                    stat.ping_history.remove(0);
+                }
+                stats_updated = true;
+            }
+        }
+    }
+
+    // Safety net: if a batch core started cleanly yet yielded 0 successes across >= 2 links
+    // (e.g. crashed mid-run or hit a batch-only issue while single-server tests work), tear
+    // down the batch core and retry those links via isolated `do_single_ping` probes.
+    let sb_needs_retry =
+        sb_used_batch && sb_entries.len() >= 2 && sb_successes == 0 && *cancel_rx.borrow() == my_gen;
+    let xr_needs_retry =
+        xr_used_batch && xr_entries.len() >= 2 && xr_successes == 0 && *cancel_rx.borrow() == my_gen;
+
+    let _ = tokio::task::spawn_blocking(move || {
+        drop(sb_guard);
+        drop(xray_guard);
+    })
+    .await;
+
+    if sb_needs_retry || xr_needs_retry {
+        let retry_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let mut retry_tasks = vec![];
+        if sb_needs_retry {
+            for (link, _) in sb_entries {
+                let bd = bin_dir.clone();
+                let dd = data_dir.clone();
+                let sem = retry_sem.clone();
+                let app_h = app.clone();
+                let rx = BATCH_GEN_TX.subscribe();
+                retry_tasks.push(tokio::spawn(async move {
+                    let _permit = sem.acquire().await.ok();
+                    if *rx.borrow() != my_gen {
+                        return (link, None);
+                    }
+                    let latency =
+                        do_single_ping(link.clone(), bd, dd, false, Some((my_gen, rx.clone())))
+                            .await;
+                    if *rx.borrow() != my_gen {
+                        return (link, None);
+                    }
+                    if latency > 0 {
+                        let _ = app_h.emit(
+                            "latency-result",
+                            serde_json::json!({ "runId": run_id, "link": link, "latency": latency }),
+                        );
+                    }
+                    (link, Some(latency))
+                }));
+            }
+        }
+        if xr_needs_retry {
+            for (link, _) in xr_entries {
+                let bd = bin_dir.clone();
+                let dd = data_dir.clone();
+                let sem = retry_sem.clone();
+                let app_h = app.clone();
+                let rx = BATCH_GEN_TX.subscribe();
+                retry_tasks.push(tokio::spawn(async move {
+                    let _permit = sem.acquire().await.ok();
+                    if *rx.borrow() != my_gen {
+                        return (link, None);
+                    }
+                    let latency = do_single_ping(
+                        link.clone(),
+                        bd,
+                        dd,
+                        force_xray,
+                        Some((my_gen, rx.clone())),
+                    )
+                    .await;
+                    if *rx.borrow() != my_gen {
+                        return (link, None);
+                    }
+                    if latency > 0 {
+                        let _ = app_h.emit(
+                            "latency-result",
+                            serde_json::json!({ "runId": run_id, "link": link, "latency": latency }),
+                        );
+                    }
+                    (link, Some(latency))
+                }));
+            }
+        }
+        for task in retry_tasks {
+            if let Ok((link, Some(latency))) = task.await {
+                if latency > 0 {
+                    results.insert(link.clone(), serde_json::json!(latency));
+                    let mut s = settings.lock().unwrap();
+                    let stat = s
+                        .settings
+                        .stats
+                        .entry(link)
+                        .or_insert_with(crate::core::settings::ServerStats::default);
+                    stat.ping_history.push(latency as u64);
+                    if stat.ping_history.len() > 30 {
+                        stat.ping_history.remove(0);
+                    }
+                    stats_updated = true;
+                }
+            }
+        }
+    }
+
     if stats_updated {
         let _ = settings.lock().unwrap().save_stats();
     }
-
-    drop(sb_guard);
-    drop(xray_guard);
 
     Ok(serde_json::Value::Object(results))
 }

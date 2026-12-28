@@ -248,7 +248,15 @@ html[lang="fa"] .help-modal-body .help-rtl {
   align-items: center;
   position: relative;
   z-index: 1000;
+  overflow: visible;
   -webkit-app-region: drag;
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
 }
 
 .titlebar-title {
@@ -256,7 +264,6 @@ html[lang="fa"] .help-modal-body .help-rtl {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
-  
 }
 
 .titlebar-controls {
@@ -767,7 +774,7 @@ html[lang="fa"] .help-modal-body .help-rtl {
 
 /* Sidebar Connect Button Container */
 .sidebar-connect {
-  margin-top: 12px;
+  margin-top: 0;
   width: 100%;
   padding: 0 14px;
   display: flex;
@@ -903,7 +910,7 @@ html[lang="fa"] .help-modal-body .help-rtl {
   padding-left: 18px;
   padding-right: 14px;
   padding-top: 4px;
-  padding-bottom: 75px;
+  padding-bottom: 36px;
 }
 
 /* Custom Scrollbar */
@@ -2367,7 +2374,7 @@ html[data-theme="light"] .latency-spinner::after {
   flex: 1;
   min-height: 0;
   padding-right: 14px;
-  padding-bottom: 85px;
+  padding-bottom: 36px;
   scroll-behavior: smooth;
 }
 
@@ -4739,274 +4746,507 @@ html[data-theme="light"] .sub-act-btn.btn-update.is-updating svg {
   box-shadow: none !important;
 }
 
-/* ===== Floating Status Capsule — Smooth Rounded-Rect Liquid Glass ===== */
+/* ===== Plateless Titlebar Status + Discord-Style Hover Telemetry Popover ===== */
 
-.dock-glass {
-  position: absolute;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  height: 44px;
-  box-sizing: border-box;
-
-  /* Silky liquid glass body — subtle dark crystal depth, zero neon glow */
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.055) 0%,
-    rgba(14, 16, 22, 0.34) 55%,
-    rgba(255, 255, 255, 0.035) 100%
-  );
-  /* Fallback when SVG backdrop-filter is unavailable */
-  backdrop-filter: blur(14px) saturate(145%);
-  -webkit-backdrop-filter: blur(14px) saturate(145%);
-
-  /* Soft physical glass rim + clean neutral lift shadow (no harsh bright white border) */
-  border: none;
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.18),
-    inset 0 2px 6px rgba(255, 255, 255, 0.04),
-    inset 0 -1px 1.5px rgba(255, 255, 255, 0.07),
-    0 12px 30px -8px rgba(0, 0, 0, 0.48),
-    0 2px 6px rgba(0, 0, 0, 0.22);
-
-  /* Matches app card/plate corner radius (14px rounded rectangle) */
-  border-radius: 14px;
-  padding: 0 18px;
+.tb-status {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 11px;
-  z-index: 100;
-  overflow: hidden;
+  height: 100%;
+  margin-left: 10px;
+  -webkit-app-region: no-drag;
+}
 
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
-  user-select: none;
+.tb-status-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 8px 0 0;
+  border-radius: 7px;
   cursor: default;
+  transition: background 0.16s ease;
 }
 
-/* Chromium / WebView2: smooth rounded-rect curved glass refraction (zero electric-blue halo) */
-.dock-glass.lg-ready {
-  backdrop-filter: url(#vxray-liquid-glass) saturate(135%) brightness(1.04);
-  -webkit-backdrop-filter: url(#vxray-liquid-glass) saturate(135%) brightness(1.04);
+.tb-status:hover .tb-status-trigger {
+  background: var(--ov-005);
 }
 
-/* Ultra-smooth delicate directional glass edge hairline (soft liquid glass, never harshly white) */
-.dock-glass::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1px;
-  background: linear-gradient(
-    142deg,
-    rgba(255, 255, 255, 0.3) 0%,
-    rgba(255, 255, 255, 0.1) 26%,
-    rgba(255, 255, 255, 0.03) 52%,
-    rgba(255, 255, 255, 0.08) 78%,
-    rgba(255, 255, 255, 0.2) 100%
-  );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
-  z-index: 2;
-  transition: opacity 200ms ease;
+.tb-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--ov-012);
+  margin-right: 3px;
+  flex-shrink: 0;
 }
 
-/* Hover: subtle tactile lift without any bright border or outer glow */
-.dock-glass:hover {
-  transform: translateX(-50%) scale(1.012);
-  box-shadow:
-    inset 0 1px 1.2px rgba(255, 255, 255, 0.24),
-    inset 0 2px 7px rgba(255, 255, 255, 0.06),
-    inset 0 -1px 1.5px rgba(255, 255, 255, 0.1),
-    0 16px 36px -8px rgba(0, 0, 0, 0.56),
-    0 4px 10px rgba(0, 0, 0, 0.26);
+.tb-status-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  transition: color 0.16s ease;
 }
 
-/* Delicate pure-white liquid light glide across the curved dome on pointer hover */
-.dock-glass::after {
-  content: '';
-  position: absolute;
-  left: var(--mouse-x, 50%);
-  top: var(--mouse-y, 50%);
-  width: 120px;
-  height: 96px;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.11) 0%,
-    rgba(255, 255, 255, 0.035) 45%,
-    transparent 74%
-  );
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-  z-index: 0;
+.tb-status.connected .tb-status-title,
+.tb-status:hover .tb-status-title {
+  color: var(--text-strong);
 }
 
-.dock-glass:hover::after {
-  opacity: 1;
+.tb-ping-pill {
+  font-size: 11px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  white-space: nowrap;
 }
 
-/* Light theme Liquid Glass adaptation */
-html[data-theme="light"] .dock-glass {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.52) 0%,
-    rgba(255, 255, 255, 0.34) 55%,
-    rgba(255, 255, 255, 0.44) 100%
-  );
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.78),
-    inset 0 2px 6px rgba(255, 255, 255, 0.24),
-    inset 0 -1px 1.5px rgba(15, 23, 42, 0.07),
-    0 10px 26px -6px rgba(15, 23, 42, 0.16),
-    0 2px 6px rgba(15, 23, 42, 0.07);
+.tb-ping-pill .ios-spinner {
+  width: 11px;
+  height: 11px;
 }
 
-html[data-theme="light"] .dock-glass.lg-ready {
-  backdrop-filter: url(#vxray-liquid-glass) saturate(130%) brightness(1.02);
-  -webkit-backdrop-filter: url(#vxray-liquid-glass) saturate(130%) brightness(1.02);
-}
-
-html[data-theme="light"] .dock-glass::before {
-  background: linear-gradient(
-    142deg,
-    rgba(255, 255, 255, 0.72) 0%,
-    rgba(15, 23, 42, 0.08) 32%,
-    rgba(15, 23, 42, 0.06) 54%,
-    rgba(255, 255, 255, 0.35) 78%,
-    rgba(255, 255, 255, 0.65) 100%
-  );
-}
-
-.dock-chip, .dock-divider {
-  position: relative;
-  z-index: 1;
-}
-
-/* Status stays inside .dock-dot so the liquid glass edge stays pure crystal */
-.dock-glass.offline,
-.dock-glass.online,
-.dock-glass.processing,
-.dock-glass.connected,
-.dock-glass.timeout {
-  border: none;
-}
-
-/* Status dot */
+/* Status dot (shared between titlebar trigger and popover header) */
 .dock-dot {
-  width: 7px;
-  height: 7px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   flex-shrink: 0;
-  transition: background 0.3s ease, box-shadow 0.3s ease;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
 }
-.dock-glass.offline  .dock-dot { background: #64748b; box-shadow: none; }
-.dock-glass.online   .dock-dot { background: #94a3b8; box-shadow: 0 0 6px rgba(148, 163, 184, 0.5); }
-.dock-glass.processing .dock-dot { background: #facc15; box-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
-.dock-glass.timeout .dock-dot { background: #facc15; box-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
-.dock-glass.connected  .dock-dot { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.8); }
+.tb-status.offline    .dock-dot { background: #64748b; box-shadow: none; }
+.tb-status.online     .dock-dot { background: #94a3b8; box-shadow: 0 0 6px rgba(148, 163, 184, 0.45); }
+.tb-status.processing .dock-dot { background: #facc15; box-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
+.tb-status.timeout    .dock-dot { background: #f87171; box-shadow: 0 0 8px rgba(248, 113, 113, 0.75); }
+.tb-status.connected  .dock-dot { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.8); }
 
-/* Chip layout */
-.dock-chip {
+/* Discord-Style Hover Telemetry Popover */
+.tb-telemetry-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 296px;
+  padding: 13px 14px 12px;
+  border-radius: 14px;
+  background: #101014;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 20px 44px -8px rgba(0, 0, 0, 0.78),
+    0 4px 14px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-6px) scale(0.985);
+  transform-origin: top left;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.18s ease;
+  z-index: 2000;
+}
+
+/* Invisible hover bridge so cursor travels smoothly from titlebar into popover */
+.tb-telemetry-popover::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  height: 12px;
+}
+
+.tb-status:hover .tb-telemetry-popover,
+.tb-status.popover-pinned .tb-telemetry-popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+html[data-theme="light"] .tb-telemetry-popover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow:
+    0 18px 40px -8px rgba(15, 23, 42, 0.18),
+    0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+.tb-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tb-pop-status-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tb-pop-status-row {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 100%;
 }
 
-/* Flag */
+.tb-pop-status-text {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+  letter-spacing: -0.01em;
+}
+
+.tb-pop-sub {
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-pop-mode-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--ov-007);
+  border: 1px solid var(--ov-012);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.tb-pop-mode-badge.is-tun {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #ffffff;
+}
+
+html[data-theme="light"] .tb-pop-mode-badge.is-tun {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+/* Discord-style Connection Graph container */
+.tb-graph-box {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--ov-007);
+  border-radius: 10px;
+  padding: 8px 10px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+html[data-theme="light"] .tb-graph-box {
+  background: rgba(15, 23, 42, 0.03);
+}
+
+.tb-graph-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tb-graph-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
+.tb-graph-scale {
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.tb-graph-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 72px;
+}
+
+.tb-ping-canvas {
+  width: 100%;
+  height: 72px;
+  display: block;
+}
+
+.tb-graph-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+/* 3-Column Metrics Row: Ping / Jitter / Avg */
+.tb-metrics-row {
+  display: grid;
+  grid-template-columns: 1fr 1px 1fr 1px 1fr;
+  align-items: center;
+  background: var(--ov-003);
+  border: 1px solid var(--ov-007);
+  border-radius: 10px;
+  padding: 7px 4px;
+}
+
+.tb-metric-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--ov-008);
+}
+
+.tb-metric-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.tb-metric-lbl {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
+.tb-metric-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+
+/* Footer Flag + Click-to-Copy IP */
+.tb-pop-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--ov-003);
+  border: 1px solid var(--ov-007);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.tb-pop-footer:hover {
+  background: var(--ov-007);
+  border-color: var(--ov-014);
+}
+
+.tb-ip-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .dock-flag {
   width: 17px;
   height: 12px;
   border-radius: 2px;
   object-fit: cover;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  flex-shrink: 0;
 }
 
-/* IP text */
-.dock-ip {
+.tb-ip-text {
   font-size: 11.5px;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  color: var(--text-muted);
-  letter-spacing: 0.3px;
-  white-space: nowrap;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-}
-/* Light theme: boost IP address contrast so it reads clearly on the white dock */
-html[data-theme="light"] .dock-ip {
   color: var(--text-strong);
-  font-weight: 700;
-  text-shadow: none;
-}
-
-/* Divider */
-.dock-divider {
-  width: 1px;
-  height: 14px;
-  background: var(--ov-01);
-  flex-shrink: 0;
-}
-
-/* Title */
-.dock-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-strong);
-  letter-spacing: -0.1px;
+  letter-spacing: 0.2px;
   white-space: nowrap;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-}
-html[data-theme="light"] .dock-title {
-  text-shadow: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Ping badge */
-.dock-badge {
-  background: var(--ov-006);
-  border: 1px solid var(--ov-008);
-  border-radius: 999px;
-  padding: 1px 7px;
+.tb-ip-copy {
   font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-faint);
+  flex-shrink: 0;
+  transition: color 0.15s ease;
+}
+
+.tb-pop-footer:hover .tb-ip-copy {
+  color: var(--text-strong);
+}
+
+.tb-ip-copy.copied {
+  color: #4ade80 !important;
+}
+
+html[data-theme="light"] .tb-ip-copy.copied {
+  color: #16a34a !important;
+}
+
+/* ===== Compact Sidebar TUN Button (Directly Above Connect Button) ===== */
+.sidebar-tun-wrap {
+  width: 100%;
+  padding: 0 14px;
+  display: flex;
+  justify-content: center;
+  box-sizing: border-box;
+  margin-bottom: 2px;
+  transition: padding 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.sidebar.collapsed .sidebar-tun-wrap {
+  padding: 0;
+}
+
+.sidebar-tun-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 10px;
+  background: var(--ov-004);
+  border: 1px solid var(--ov-01);
+  color: var(--text-faint);
+  font-size: 11.5px;
   font-weight: 700;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  color: var(--ov-045);
-  min-width: 38px;
-  height: 18px;
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.2s ease, transform 0.15s ease, width 0.25s ease;
+}
+
+.sidebar-tun-btn:hover {
+  background: var(--ov-008);
+  border-color: var(--ov-02);
+  color: var(--text-strong);
+}
+
+.sidebar-tun-btn:active {
+  transform: scale(0.96);
+}
+
+.sidebar-tun-btn.is-active {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.36);
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.08);
+}
+
+.sidebar-tun-btn.is-active:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+html[data-theme="light"] .sidebar-tun-btn.is-active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+}
+
+html[data-theme="light"] .sidebar-tun-btn.is-active:hover {
+  background: #1e293b;
+  border-color: #1e293b;
+}
+
+.sidebar-tun-left {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  white-space: nowrap;
+  gap: 6px;
+}
+
+.sidebar-tun-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--ov-03);
   flex-shrink: 0;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
 }
 
-/* TUN chip */
-.dock-tun {
-  cursor: pointer;
-  padding: 2px 4px;
+.sidebar-tun-btn.is-active .sidebar-tun-dot {
+  background: #ffffff;
+  box-shadow: 0 0 7px rgba(255, 255, 255, 0.85);
+}
+
+.sidebar-tun-label {
+  line-height: 1;
+}
+
+/* Mini switch visible when sidebar is expanded */
+.sidebar-tun-switch {
+  width: 24px;
+  height: 13px;
   border-radius: 999px;
-  transition: background 0.15s ease;
-}
-.dock-tun:hover {
-  background: var(--ov-006);
+  background: var(--ov-016);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.2s ease;
 }
 
-.dock-tun-label {
+.sidebar-tun-knob {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  transition: left 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease;
+}
+
+.sidebar-tun-btn.is-active .sidebar-tun-switch {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.sidebar-tun-btn.is-active .sidebar-tun-knob {
+  left: 13px;
+  background: #09090c;
+}
+
+/* Collapsed sidebar: super sleek 52x28 mini TUN button right over the 52x52 Connect button */
+.sidebar.collapsed .sidebar-tun-btn {
+  width: 52px;
+  height: 28px;
+  padding: 0;
+  border-radius: 10px;
+  justify-content: center;
   font-size: 10.5px;
-  font-weight: 700;
-  color: var(--text-muted);
-  letter-spacing: 0.5px;
+  letter-spacing: 0.05em;
 }
 
-.dock-toggle {
-  transform: scale(0.60);
-  transform-origin: center center;
-  margin: 0 -5px 0 -12px;
-  
+.sidebar.collapsed .sidebar-tun-left {
+  gap: 4px;
+}
+
+.sidebar.collapsed .sidebar-tun-dot {
+  width: 5px;
+  height: 5px;
+}
+
+.sidebar.collapsed .sidebar-tun-switch {
+  display: none;
 }
 
 /* Authentic iOS Activity Indicator (White) */
@@ -5481,7 +5721,7 @@ html[data-theme="light"] .dock-title {
   overflow-x: hidden;
   scroll-behavior: smooth;
   padding-right: 10px;
-  padding-bottom: 85px;
+  padding-bottom: 36px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -5959,7 +6199,7 @@ html[data-theme="light"] .dock-title {
   width: 100%;
   flex: 1;
   min-height: 0;
-  padding: 10px 0 74px 0;
+  padding: 12px 0 28px 0;
   gap: 14px;
   position: relative;
 }

@@ -36,7 +36,70 @@
 </head>
 <body>
   <div class="titlebar" id="titlebar">
-    <div class="titlebar-title" id="titlebar-title">Vxray</div>
+    <div class="titlebar-left">
+      <div class="titlebar-title" id="titlebar-title">Vxray</div>
+
+      <!-- Plateless Minimal Titlebar Status + Discord-Style Hover Telemetry Popover -->
+      <div class="tb-status offline" id="lcd-network">
+        <div id="dash-icon" style="display:none;"></div>
+        <div class="tb-status-trigger" id="tb-status-trigger">
+          <span class="tb-sep" aria-hidden="true"></span>
+          <span class="dock-dot"></span>
+          <span id="dash-title" class="tb-status-title" data-i18n="status.offline">Offline</span>
+          <span id="live-ping-rim" class="tb-ping-pill" data-i18n="dock.ping_off">OFF</span>
+        </div>
+
+        <div class="tb-telemetry-popover" id="tb-telemetry-popover">
+          <div class="tb-pop-head">
+            <div class="tb-pop-status-col">
+              <div class="tb-pop-status-row">
+                <span class="dock-dot"></span>
+                <span id="tb-pop-status" class="tb-pop-status-text" data-i18n="status.offline">Offline</span>
+              </div>
+              <span id="dash-subtitle" class="tb-pop-sub" data-i18n="status.waiting_network">Waiting for network...</span>
+            </div>
+            <span id="tb-pop-mode" class="tb-pop-mode-badge" data-i18n="dock.mode_proxy">PROXY</span>
+          </div>
+
+          <div class="tb-graph-box">
+            <div class="tb-graph-top">
+              <span class="tb-graph-label" data-i18n="dock.connection_graph">Connection Graph</span>
+              <span id="tb-graph-peak" class="tb-graph-scale">—</span>
+            </div>
+            <div class="tb-graph-canvas-wrap">
+              <canvas id="tb-ping-graph" class="tb-ping-canvas" width="268" height="72"></canvas>
+              <div id="tb-graph-empty" class="tb-graph-empty" data-i18n="dock.graph_waiting">Waiting for live signal...</div>
+            </div>
+          </div>
+
+          <div class="tb-metrics-row">
+            <div class="tb-metric-cell">
+              <span class="tb-metric-lbl" data-i18n="speedtest.ping">Ping</span>
+              <span id="tb-stat-ping" class="tb-metric-val">—</span>
+            </div>
+            <div class="tb-metric-sep"></div>
+            <div class="tb-metric-cell">
+              <span class="tb-metric-lbl" data-i18n="speedtest.jitter">Jitter</span>
+              <span id="tb-stat-jitter" class="tb-metric-val">—</span>
+            </div>
+            <div class="tb-metric-sep"></div>
+            <div class="tb-metric-cell">
+              <span class="tb-metric-lbl" data-i18n="dock.avg_ping">Avg</span>
+              <span id="tb-stat-avg" class="tb-metric-val">—</span>
+            </div>
+          </div>
+
+          <div class="tb-pop-footer" id="tb-ip-row" onclick="copyCurrentIp(event)" title="Current IP" data-i18n-title="dock.current_ip">
+            <div class="tb-ip-left">
+              <img id="flag-img" class="dock-flag" src="" alt="" style="display:none;">
+              <span id="ip-address" class="tb-ip-text">---.---.---.---</span>
+            </div>
+            <span id="tb-ip-copy-hint" class="tb-ip-copy" data-i18n="dock.copy_ip">Copy</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="titlebar-controls">
       <div class="titlebar-button" id="titlebar-minimize">
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2" y1="6" x2="10" y2="6"></line></svg>
@@ -87,6 +150,20 @@
         <!-- Hidden elements to keep app.js happy -->
         <span id="country-name" style="display:none;" data-i18n="status.ready">Ready</span>
         <input type="checkbox" id="tun-toggle" checked style="display:none;">
+        <input type="checkbox" id="micro-tun-checkbox" style="display:none;">
+
+        <!-- Compact TUN Mode Button directly above Connect -->
+        <div class="sidebar-tun-wrap">
+          <button type="button" class="sidebar-tun-btn" id="sidebar-tun-btn" onclick="toggleTunUI()" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun" aria-pressed="false">
+            <span class="sidebar-tun-left">
+              <span class="sidebar-tun-dot" aria-hidden="true"></span>
+              <span class="sidebar-tun-label">TUN</span>
+            </span>
+            <span class="sidebar-tun-switch" aria-hidden="true">
+              <span class="sidebar-tun-knob"></span>
+            </span>
+          </button>
+        </div>
 
         <!-- Clean Sidebar Connect Button -->
         <div class="sidebar-connect" id="lcd-capsule">
@@ -100,58 +177,6 @@
 
     <!-- Main Content -->
     <main class="main-content">
-      <!-- iOS 26 Liquid Glass Optical Refraction Filter (Rounded-Rect Convex Bevel + Natural Crystal Dispersion) -->
-      <svg id="vxray-liquid-glass-svg" style="position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;" aria-hidden="true">
-        <defs>
-          <filter id="vxray-liquid-glass" x="0%" y="0%" width="100%" height="100%" filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="2.5" edgeMode="duplicate" result="softBg" />
-            <feImage id="vxray-lg-disp-img" x="0" y="0" width="380" height="44" preserveAspectRatio="none" result="dispMap" />
-            <!-- Ultra-clean optical refraction with whisper-subtle micro dispersion (no harsh electric blue halo over bright bars) -->
-            <feDisplacementMap id="vxray-lg-disp-r" in="softBg" in2="dispMap" scale="32" xChannelSelector="R" yChannelSelector="G" result="dispR" />
-            <feColorMatrix in="dispR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanR" />
-            <feDisplacementMap id="vxray-lg-disp-g" in="softBg" in2="dispMap" scale="31" xChannelSelector="R" yChannelSelector="G" result="dispG" />
-            <feColorMatrix in="dispG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanG" />
-            <feDisplacementMap id="vxray-lg-disp-b" in="softBg" in2="dispMap" scale="30" xChannelSelector="R" yChannelSelector="G" result="dispB" />
-            <feColorMatrix in="dispB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="chanB" />
-            <feBlend in="chanR" in2="chanG" mode="screen" result="rgMix" />
-            <feBlend in="rgMix" in2="chanB" mode="screen" result="chromaMix" />
-            <feImage id="vxray-lg-spec-img" x="0" y="0" width="380" height="44" preserveAspectRatio="none" result="specRim" />
-            <feBlend in="chromaMix" in2="specRim" mode="screen" />
-          </filter>
-        </defs>
-      </svg>
-
-      <!-- Floating Status Capsule (Bottom Center — iOS 26 Liquid Glass) -->
-      <div class="dock-glass offline" id="lcd-network">
-        <div id="dash-icon" style="display:none;"></div>
-
-        <!-- Status Dot, Title, Ping Badge -->
-        <div class="dock-chip">
-          <span class="dock-dot"></span>
-          <span id="dash-title" class="dock-title" data-i18n="status.offline">Offline</span>
-          <span id="dash-subtitle" style="display:none;" data-i18n="status.waiting_network">Waiting for network...</span>
-          <span id="live-ping-rim" class="dock-badge" data-i18n="dock.ping_off">OFF</span>
-        </div>
-
-        <div class="dock-divider"></div>
-
-        <!-- Flag & IP -->
-        <div class="dock-chip" title="Current IP" data-i18n-title="dock.current_ip">
-          <img id="flag-img" class="dock-flag" src="" alt="" style="display:none;">
-          <span id="ip-address" class="dock-ip">---.---.---.---</span>
-        </div>
-
-        <div class="dock-divider"></div>
-
-        <!-- TUN Toggle -->
-        <div class="dock-chip dock-tun" onclick="event.stopPropagation(); toggleTunUI()" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun">
-          <span class="dock-tun-label">TUN</span>
-          <label class="toggle-switch dock-toggle" style="pointer-events: none;">
-            <input type="checkbox" id="micro-tun-checkbox">
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-      </div>
 
       <!-- Page 0: Server Dashboard -->
       <div id="page-servers" class="page active">

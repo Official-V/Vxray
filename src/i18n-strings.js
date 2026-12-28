@@ -32,6 +32,14 @@ const I18N_STRINGS = {
   "dock.ping_off": { en: "OFF", fa: "خاموش", ru: "ВЫКЛ", zh: "关", tr: "KAPALI" },
   "dock.unknown_country": { en: "Unknown", fa: "ناشناس", ru: "Неизвестно", zh: "未知", tr: "Bilinmiyor" },
   "dock.ip_failed": { en: "Failed", fa: "ناموفق", ru: "Ошибка", zh: "失败", tr: "Başarısız" },
+  "dock.connection_graph": { en: "Connection Graph", fa: "نمودار اتصال", ru: "График соединения", zh: "连接曲线", tr: "Bağlantı Grafiği" },
+  "dock.graph_waiting": { en: "Waiting for live signal...", fa: "در انتظار سیگنال زنده...", ru: "Ожидание сигнала…", zh: "等待实时信号…", tr: "Canlı sinyal bekleniyor…" },
+  "dock.avg_ping": { en: "Avg", fa: "میانگین", ru: "Сред.", zh: "平均", tr: "Ort." },
+  "dock.copy_ip": { en: "Copy", fa: "کپی", ru: "Копировать", zh: "复制", tr: "Kopyala" },
+  "dock.copied_ip": { en: "Copied", fa: "کپی شد", ru: "Скопировано", zh: "已复制", tr: "Kopyalandı" },
+  "dock.dropped": { en: "Drop", fa: "قطعی", ru: "Обрыв", zh: "断开", tr: "Kopma" },
+  "dock.mode_tun": { en: "TUN", fa: "TUN", ru: "TUN", zh: "TUN", tr: "TUN" },
+  "dock.mode_proxy": { en: "PROXY", fa: "پروکسی", ru: "ПРОКСИ", zh: "代理", tr: "PROXY" },
 
   // ---- Common actions ----
   "common.connect": { en: "Connect", fa: "اتصال", ru: "Подключить", zh: "连接", tr: "Bağlan" },

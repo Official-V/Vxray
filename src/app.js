@@ -36,6 +36,7 @@ function applyTheme(theme) {
   try { localStorage.setItem('vxray_theme', theme); } catch (_) {}
   const toggle = document.getElementById('toggle-light-theme');
   if (toggle && toggle.checked !== (theme === 'light')) toggle.checked = (theme === 'light');
+  if (typeof updateSmartDash === 'function') updateSmartDash(_lastDashState, _lastDashPing);
 }
 
 function animateTextChange(element, newText) {
@@ -102,6 +103,7 @@ let _lastDashState = 'offline';
 let _lastDashPing = null;
 
 function updateSmartDash(state, pingMs = null) {
+  const prevState = _lastDashState;
   _lastDashState = state;
   _lastDashPing = pingMs;
   if (typeof refreshSpeedTestRouteUi === 'function') refreshSpeedTestRouteUi();
@@ -111,8 +113,10 @@ function updateSmartDash(state, pingMs = null) {
 
   const icon = document.getElementById('dash-icon');
   const title = document.getElementById('dash-title');
+  const popStatus = document.getElementById('tb-pop-status');
   const subtitle = document.getElementById('dash-subtitle');
   const rimPing = document.getElementById('live-ping-rim');
+  const modeBadge = document.getElementById('tb-pop-mode');
   
   if (!dash || !icon || !title || !subtitle) return;
   
@@ -125,80 +129,82 @@ function updateSmartDash(state, pingMs = null) {
   
   const IOS_SPINNER_HTML = `<div class="ios-spinner"><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div><div class="blade"></div></div>`;
 
-  const setCapsuleBadge = (text, color = null, bg = null) => {
+  const setStatusLabel = (text) => {
+    title.textContent = text;
+    if (popStatus) popStatus.textContent = text;
+  };
+
+  const setTitlebarPing = (text, color = null) => {
     if (rimPing) {
       rimPing.textContent = text;
-      rimPing.style.color = color || 'var(--ov-04)';
-      rimPing.style.background = bg || 'var(--ov-006)';
-      rimPing.style.border = '1px solid var(--ov-008)';
-      rimPing.style.boxShadow = 'inset 0 1px 2px rgba(0,0,0,0.12)';
-      rimPing.style.minWidth = '48px';
+      rimPing.style.color = color || 'var(--text-faint)';
     }
   };
+
+  const tunSwitch = document.getElementById('tun-toggle');
+  const isTun = tunSwitch ? tunSwitch.checked : false;
+  if (modeBadge) {
+    modeBadge.textContent = t(isTun ? 'dock.mode_tun' : 'dock.mode_proxy');
+    modeBadge.classList.toggle('is-tun', isTun);
+  }
   
   if (state === 'offline') {
     icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>';
-    title.textContent = t('status.offline');
+    setStatusLabel(t('status.offline'));
     subtitle.textContent = t('status.waiting_network');
-    setCapsuleBadge('OFF', 'var(--ov-03)');
+    setTitlebarPing(t('dock.ping_off'), 'var(--text-faint)');
+    if (prevState === 'connected' && typeof recordTelemetrySample === 'function') {
+      recordTelemetrySample(false, null);
+    }
   } else if (state === 'online') {
     icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>';
-    title.textContent = t('status.system_ready');
+    setStatusLabel(t('status.system_ready'));
     subtitle.textContent = t('status.idle');
-    setCapsuleBadge('READY', 'var(--ov-045)');
+    setTitlebarPing('READY', 'var(--text-faint)');
   } else if (state === 'processing') {
     icon.innerHTML = IOS_SPINNER_HTML;
-    title.textContent = t('status.processing');
+    setStatusLabel(t('status.processing'));
     subtitle.textContent = t('status.connecting_server');
     if (rimPing) {
       rimPing.innerHTML = IOS_SPINNER_HTML;
-      rimPing.style.background = 'var(--ov-008)';
-      rimPing.style.border = '1px solid var(--ov-018)';
-      rimPing.style.boxShadow = 'inset 0 1px 2px rgba(0,0,0,0.12), 0 0 14px var(--ov-018)';
-      rimPing.style.minWidth = '48px';
+      rimPing.style.color = 'var(--text-strong)';
     }
   } else if (state === 'timeout') {
     icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>';
-    title.textContent = t('status.timeout');
-
-    const livePingToggle = document.getElementById('toggle-live-ping');
-    const isPingEnabled = livePingToggle ? livePingToggle.checked : true;
-    const tunSwitch = document.getElementById('tun-toggle');
-    const isTun = tunSwitch ? tunSwitch.checked : false;
-
+    setStatusLabel(t('status.timeout'));
     subtitle.textContent = t(isTun ? 'status.global_tunnel' : 'status.system_proxy');
-    subtitle.style.color = 'var(--text-secondary)';
-
-    setCapsuleBadge('ERR', '#fbbf24', 'rgba(251,191,36,0.1)');
+    setTitlebarPing('ERR', '#f87171');
   } else if (state === 'connected') {
     icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="pulse"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>';
-    title.textContent = t('status.connected');
+    setStatusLabel(t('status.connected'));
     
     const livePingToggle = document.getElementById('toggle-live-ping');
     const isPingEnabled = livePingToggle ? livePingToggle.checked : true;
-    const tunSwitch = document.getElementById('tun-toggle');
-    const isTun = tunSwitch ? tunSwitch.checked : false;
-    
-    subtitle.textContent = isTun ? 'Global Tunnel Active' : 'System Proxy Active';
-    subtitle.style.color = 'var(--text-secondary)';
+    const activeName = typeof getActiveServerDisplayName === 'function' ? getActiveServerDisplayName() : '';
+    subtitle.textContent = activeName || t(isTun ? 'status.global_tunnel' : 'status.system_proxy');
 
     if (pingMs === 'Timeout') {
-      setCapsuleBadge('ERR', '#ef4444', 'rgba(239,68,68,0.1)');
+      setTitlebarPing('ERR', '#f87171');
     } else if (!isPingEnabled) {
-      setCapsuleBadge('LIVE', '#4ade80', 'rgba(74,222,128,0.1)');
+      setTitlebarPing('LIVE', '#4ade80');
     } else {
       if (pingMs === null) {
         if (rimPing && rimPing.textContent && rimPing.textContent.includes('ms')) {
           // Preserve the last known ping value during transient updates
         } else {
-          setCapsuleBadge('PING', 'var(--ov-04)');
+          setTitlebarPing('···', 'var(--text-faint)');
         }
       } else {
-        const pingColor = pingMs < 500 ? '#4ade80' : '#fbbf24';
-        setCapsuleBadge(pingMs + ' ms', pingColor, 'var(--ov-006)');
+        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+        const pingColor = pingMs < 250
+          ? (isLight ? '#16a34a' : '#4ade80')
+          : (pingMs < 500 ? (isLight ? '#ca8a04' : '#facc15') : (isLight ? '#dc2626' : '#f87171'));
+        setTitlebarPing(pingMs + ' ms', pingColor);
       }
     }
   }
+
+  if (typeof refreshTitlebarTelemetryView === 'function') refreshTitlebarTelemetryView();
 }
 
 
@@ -219,10 +225,23 @@ const rowStartMinimized = document.getElementById('row-start-minimized');
 function updateTunUIState() {
   const tunSwitch = document.getElementById('tun-toggle');
   if (!tunSwitch) return;
-  
+
+  const isTun = !!tunSwitch.checked;
   const microCheckbox = document.getElementById('micro-tun-checkbox');
   if (microCheckbox) {
-      microCheckbox.checked = tunSwitch.checked;
+    microCheckbox.checked = isTun;
+  }
+
+  const sidebarTunBtn = document.getElementById('sidebar-tun-btn');
+  if (sidebarTunBtn) {
+    sidebarTunBtn.classList.toggle('is-active', isTun);
+    sidebarTunBtn.setAttribute('aria-pressed', isTun ? 'true' : 'false');
+  }
+
+  const modeBadge = document.getElementById('tb-pop-mode');
+  if (modeBadge) {
+    modeBadge.textContent = t(isTun ? 'dock.mode_tun' : 'dock.mode_proxy');
+    modeBadge.classList.toggle('is-tun', isTun);
   }
 }
 
@@ -273,22 +292,12 @@ async function initApp() {
     });
   }
 
-  // Restore drawer state from memory
-  const savedDrawerState = localStorage.getItem('drawerOpen');
-  if (savedDrawerState === 'true') {
-    const drawer = document.getElementById('lcd-network');
-    if (drawer) drawer.classList.add('open');
-  }
-
-  // Hover tracking + iOS 26 Liquid Glass convex bevel optics for floating capsule
-  const dock = document.getElementById('lcd-network');
-  if (dock) {
-    dock.addEventListener('mousemove', (e) => {
-      const rect = dock.getBoundingClientRect();
-      dock.style.setProperty('--mouse-x', `${(e.clientX - rect.left).toFixed(1)}px`);
-      dock.style.setProperty('--mouse-y', `${(e.clientY - rect.top).toFixed(1)}px`);
+  // Titlebar Discord-style telemetry popover: redraw HiDPI graph on hover
+  const tbStatus = document.getElementById('lcd-network');
+  if (tbStatus) {
+    tbStatus.addEventListener('mouseenter', () => {
+      if (typeof refreshTitlebarTelemetryView === 'function') refreshTitlebarTelemetryView();
     });
-    initLiquidGlassDock(dock);
   }
 
   // Hover tracking for connect button & tabs (dynamic island specular hover)
@@ -1972,6 +1981,9 @@ function updateLivePingLabel(latency) {
 
   if (latency === null || latency === 'Timeout' || latency === undefined) {
     consecutivePingFailures++;
+    if (!isConnecting && typeof recordTelemetrySample === 'function') {
+      recordTelemetrySample(false, null);
+    }
     
     if (consecutivePingFailures >= 4) {
       log(t('log.may_be_unreachable'));
@@ -2003,6 +2015,9 @@ function updateLivePingLabel(latency) {
   consecutivePingFailures = 0;
 
   const ms = typeof latency === 'number' ? latency : parseInt(latency);
+  if (Number.isFinite(ms) && ms > 0 && typeof recordTelemetrySample === 'function') {
+    recordTelemetrySample(true, ms);
+  }
   
   if (connectedServerLink && (!isConnecting || isTunRouted)) {
     const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
@@ -6771,164 +6786,286 @@ window.switchHelpLang = switchHelpLang;
 window.closeHelp = closeHelp;
 
 // -----------------------------------------
-// iOS 26 LIQUID GLASS OPTICS ENGINE (UIGlassEffect Match)
-// Generates a smooth convex stadium bevel refraction map and pure-white directional
-// Fresnel specular rim for the floating status capsule (`#lcd-network`), updated live
-// on resize and theme switch so background elements bend and disperse realistically.
+// TITLEBAR DISCORD-STYLE CONNECTION TELEMETRY GRAPH
+// Tracks rolling live ping samples + connection drops/recoveries, computes real
+// jitter and average latency, and renders a crisp HiDPI graph inside the hover card.
 // -----------------------------------------
-let _lgLastW = 0;
-let _lgLastH = 0;
-let _lgLastLight = null;
+const CONN_GRAPH_MAX = 32;
+let connTelemetryHistory = []; // Array<{ ok: boolean, ms: number | null, ts: number }>
+let _ipCopyResetTimer = null;
 
-function updateLiquidGlassMaps(dock, force = false) {
-  const dispImg = document.getElementById('vxray-lg-disp-img');
-  const specImg = document.getElementById('vxray-lg-spec-img');
-  const dispR = document.getElementById('vxray-lg-disp-r');
-  const dispG = document.getElementById('vxray-lg-disp-g');
-  const dispB = document.getElementById('vxray-lg-disp-b');
-  if (!dock || !dispImg || !specImg) return;
-  if (dock.offsetWidth < 20 || dock.offsetHeight < 20) return;
+function getActiveServerDisplayName() {
+  if (!connectedServerLink) return '';
+  const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
+  if (item) {
+    const nameEl = item.querySelector('.server-name');
+    if (nameEl && nameEl.textContent) return nameEl.textContent.trim();
+  }
+  const hashIdx = connectedServerLink.indexOf('#');
+  if (hashIdx !== -1) {
+    try { return decodeURIComponent(connectedServerLink.slice(hashIdx + 1)).trim(); } catch (_) {}
+  }
+  return '';
+}
 
-  const w = Math.max(120, Math.round(dock.offsetWidth));
-  const h = Math.max(36, Math.round(dock.offsetHeight));
+function recordTelemetrySample(ok, ms) {
+  const validMs = ok && Number.isFinite(ms) && ms > 0 ? Math.round(ms) : null;
+  connTelemetryHistory.push({
+    ok: validMs !== null,
+    ms: validMs,
+    ts: Date.now()
+  });
+  if (connTelemetryHistory.length > CONN_GRAPH_MAX) {
+    connTelemetryHistory.shift();
+  }
+  refreshTitlebarTelemetryView();
+}
+
+function computeTelemetryMetrics() {
+  const valid = [];
+  const deltas = [];
+  let prevValid = null;
+  for (const pt of connTelemetryHistory) {
+    if (pt.ok && pt.ms !== null) {
+      valid.push(pt.ms);
+      if (prevValid !== null) deltas.push(Math.abs(pt.ms - prevValid));
+      prevValid = pt.ms;
+    } else {
+      prevValid = null;
+    }
+  }
+  const latest = connTelemetryHistory.length ? connTelemetryHistory[connTelemetryHistory.length - 1] : null;
+  const avg = valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null;
+  const jitter = deltas.length
+    ? Math.round(deltas.reduce((a, b) => a + b, 0) / deltas.length)
+    : (valid.length === 1 ? 0 : null);
+  const peak = valid.length ? Math.max(...valid) : null;
+  return { latest, avg, jitter, peak, validCount: valid.length };
+}
+
+function drawTitlebarPingGraph() {
+  const canvas = document.getElementById('tb-ping-graph');
+  const emptyEl = document.getElementById('tb-graph-empty');
+  const peakEl = document.getElementById('tb-graph-peak');
+  if (!canvas) return;
+
+  const hasSamples = connTelemetryHistory.length > 0;
+  if (emptyEl) emptyEl.style.display = hasSamples ? 'none' : 'flex';
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssW = canvas.clientWidth || 268;
+  const cssH = canvas.clientHeight || 72;
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, cssW, cssH);
+
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-  if (!force && Math.abs(w - _lgLastW) < 2 && Math.abs(h - _lgLastH) < 2 && isLight === _lgLastLight) return;
-  _lgLastW = w;
-  _lgLastH = h;
-  _lgLastLight = isLight;
+  const gridColor = isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.06)';
+  const goodColor = isLight ? '#16a34a' : '#22c55e';
+  const warnColor = isLight ? '#ca8a04' : '#facc15';
+  const badColor = isLight ? '#dc2626' : '#f87171';
 
-  const r = Math.min(14, Math.min(w, h) * 0.5);
-  const bevel = Math.min(11, r * 0.85);
+  // Subtle Discord-style horizontal reference gridlines
+  ctx.strokeStyle = gridColor;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  [0.25, 0.5, 0.75].forEach((f) => {
+    const gy = Math.round(cssH * f) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(cssW, gy);
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
 
-  const dispCanvas = document.createElement('canvas');
-  dispCanvas.width = w;
-  dispCanvas.height = h;
-  const dCtx = dispCanvas.getContext('2d');
-  const dData = dCtx.createImageData(w, h);
-  const dp = dData.data;
+  if (!hasSamples) {
+    if (peakEl) peakEl.textContent = '—';
+    ctx.restore();
+    return;
+  }
 
-  const specCanvas = document.createElement('canvas');
-  specCanvas.width = w;
-  specCanvas.height = h;
-  const sCtx = specCanvas.getContext('2d');
-  const sData = sCtx.createImageData(w, h);
-  const sp = sData.data;
+  const validMsList = connTelemetryHistory.filter(p => p.ok && p.ms !== null).map(p => p.ms);
+  const rawMax = validMsList.length ? Math.max(...validMsList) : 120;
+  const maxScale = Math.max(120, Math.ceil((rawMax * 1.25) / 50) * 50);
+  if (peakEl) peakEl.textContent = `0–${maxScale} ms`;
 
-  const halfW = w * 0.5;
-  const halfH = h * 0.5;
-  const innerHalfW = Math.max(0, halfW - r);
-  const innerHalfH = Math.max(0, halfH - r);
+  const padTop = 8;
+  const padBot = 6;
+  const usableH = cssH - padTop - padBot;
+  const n = connTelemetryHistory.length;
+  const slots = Math.max(12, CONN_GRAPH_MAX);
+  const stepX = cssW / (slots - 1);
+  const startSlot = slots - n;
 
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
-      const px = (x + 0.5) - halfW;
-      const py = (y + 0.5) - halfH;
+  const getPt = (idx) => {
+    const sample = connTelemetryHistory[idx];
+    const x = (startSlot + idx) * stepX;
+    if (!sample.ok || sample.ms === null) {
+      return { x, y: cssH - padBot, ok: false, ms: null };
+    }
+    const clamped = Math.min(maxScale, Math.max(0, sample.ms));
+    const y = padTop + usableH * (1 - clamped / maxScale);
+    return { x, y, ok: true, ms: sample.ms };
+  };
 
-      // Exact rounded-rectangle SDF (14px corner radius matching Vxray cards)
-      const qx = Math.abs(px) - innerHalfW;
-      const qy = Math.abs(py) - innerHalfH;
+  const pts = connTelemetryHistory.map((_, i) => getPt(i));
 
-      let distFromEdge, nx, ny;
-      if (qx > 0 && qy > 0) {
-        const cornerDist = Math.hypot(qx, qy);
-        distFromEdge = r - cornerDist;
-        nx = (px >= 0 ? 1 : -1) * (qx / (cornerDist || 1));
-        ny = (py >= 0 ? 1 : -1) * (qy / (cornerDist || 1));
-      } else {
-        const dxEdge = halfW - Math.abs(px);
-        const dyEdge = halfH - Math.abs(py);
-        if (dxEdge < dyEdge) {
-          distFromEdge = dxEdge;
-          nx = px >= 0 ? 1 : -1;
-          ny = 0;
-        } else {
-          distFromEdge = dyEdge;
-          nx = 0;
-          ny = py >= 0 ? 1 : -1;
-        }
-      }
+  // Draw crimson drop columns wherever connection dropped / timed out
+  for (let i = 0; i < pts.length; i++) {
+    if (!pts[i].ok) {
+      ctx.fillStyle = isLight ? 'rgba(220, 38, 38, 0.14)' : 'rgba(248, 113, 113, 0.16)';
+      ctx.fillRect(pts[i].x - Math.max(2, stepX * 0.35), padTop, Math.max(4, stepX * 0.7), usableH);
 
-      if (distFromEdge <= 0 || distFromEdge >= bevel) {
-        dp[idx] = 128;
-        dp[idx + 1] = 128;
-        dp[idx + 2] = 128;
-        dp[idx + 3] = 255;
-        sp[idx] = 0;
-        sp[idx + 1] = 0;
-        sp[idx + 2] = 0;
-        sp[idx + 3] = 0;
-        continue;
-      }
-
-      // Smooth continuous convex glass bevel profile (0 at flat center -> 1 at curved lip)
-      const u = 1 - distFromEdge / bevel;
-      const mag = Math.pow(Math.sin(u * Math.PI * 0.5), 1.55);
-
-      // Inward optical refraction vector encoded around neutral 128
-      const dx = -nx * mag;
-      const dy = -ny * mag;
-      dp[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
-      dp[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
-      dp[idx + 2] = 128;
-      dp[idx + 3] = 255;
-
-      // Soft delicate curved Fresnel specular (never harsh white, blends smoothly like liquid glass)
-      const rim = Math.pow(u, 2.8);
-      const topLeft = Math.max(0, -(nx * 0.55 + ny * 0.835));
-      const botRight = Math.max(0, nx * 0.45 + ny * 0.893) * 0.4;
-      const spec = rim * (topLeft * 0.52 + botRight * 0.3) * (isLight ? 0.18 : 0.24);
-      const v = Math.min(255, Math.round(255 * spec));
-      sp[idx] = v;
-      sp[idx + 1] = v;
-      sp[idx + 2] = v;
-      sp[idx + 3] = Math.min(255, Math.round(170 * spec));
+      ctx.beginPath();
+      ctx.arc(pts[i].x, cssH - padBot, 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = badColor;
+      ctx.fill();
     }
   }
 
-  dCtx.putImageData(dData, 0, 0);
-  sCtx.putImageData(sData, 0, 0);
+  // Group contiguous valid segments so drops visibly break and recover like Discord
+  let seg = [];
+  const flushSegment = () => {
+    if (!seg.length) return;
+    const segAvg = seg.reduce((s, p) => s + p.ms, 0) / seg.length;
+    const lineColor = segAvg < 250 ? goodColor : (segAvg < 500 ? warnColor : badColor);
+    const fillRgb = segAvg < 250 ? (isLight ? '22,163,74' : '34,197,94')
+      : (segAvg < 500 ? '250,204,21' : '248,113,113');
 
-  const dispUrl = dispCanvas.toDataURL('image/png');
-  const specUrl = specCanvas.toDataURL('image/png');
+    if (seg.length === 1) {
+      ctx.beginPath();
+      ctx.arc(seg[0].x, seg[0].y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = lineColor;
+      ctx.fill();
+      seg = [];
+      return;
+    }
 
-  dispImg.setAttribute('width', String(w));
-  dispImg.setAttribute('height', String(h));
-  dispImg.setAttribute('href', dispUrl);
-  dispImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', dispUrl);
+    // Soft area fill underneath the connected line
+    ctx.beginPath();
+    ctx.moveTo(seg[0].x, seg[0].y);
+    for (let j = 1; j < seg.length; j++) {
+      const prev = seg[j - 1];
+      const cur = seg[j];
+      const midX = (prev.x + cur.x) * 0.5;
+      ctx.quadraticCurveTo(prev.x, prev.y, midX, (prev.y + cur.y) * 0.5);
+    }
+    const last = seg[seg.length - 1];
+    ctx.lineTo(last.x, last.y);
+    ctx.lineTo(last.x, cssH - padBot);
+    ctx.lineTo(seg[0].x, cssH - padBot);
+    ctx.closePath();
 
-  specImg.setAttribute('width', String(w));
-  specImg.setAttribute('height', String(h));
-  specImg.setAttribute('href', specUrl);
-  specImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', specUrl);
+    const grad = ctx.createLinearGradient(0, padTop, 0, cssH - padBot);
+    grad.addColorStop(0, `rgba(${fillRgb}, 0.28)`);
+    grad.addColorStop(1, `rgba(${fillRgb}, 0.01)`);
+    ctx.fillStyle = grad;
+    ctx.fill();
 
-  // Clean crystal optical refraction with whisper-subtle micro dispersion (no blue halo over bright bars)
-  const baseScale = 31;
-  if (dispR) dispR.setAttribute('scale', '32');
-  if (dispG) dispG.setAttribute('scale', String(baseScale + 0.05));
-  if (dispB) dispB.setAttribute('scale', '30');
+    // Smooth luminous line
+    ctx.beginPath();
+    ctx.moveTo(seg[0].x, seg[0].y);
+    for (let j = 1; j < seg.length; j++) {
+      const prev = seg[j - 1];
+      const cur = seg[j];
+      const midX = (prev.x + cur.x) * 0.5;
+      ctx.quadraticCurveTo(prev.x, prev.y, midX, (prev.y + cur.y) * 0.5);
+    }
+    ctx.lineTo(last.x, last.y);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
 
-  dock.classList.add('lg-ready');
-  // Nudge the SVG filter once the PNG data URLs finish decoding in WebView2
-  setTimeout(() => {
-    if (dispG) dispG.setAttribute('scale', String(baseScale));
-  }, 60);
+    seg = [];
+  };
+
+  for (const p of pts) {
+    if (p.ok) seg.push(p);
+    else flushSegment();
+  }
+  flushSegment();
+
+  // Live glowing dot at the rightmost current point
+  const tail = pts[pts.length - 1];
+  if (tail && tail.ok) {
+    const tailColor = tail.ms < 250 ? goodColor : (tail.ms < 500 ? warnColor : badColor);
+    ctx.beginPath();
+    ctx.arc(tail.x, tail.y, 5.5, 0, Math.PI * 2);
+    ctx.fillStyle = tail.ms < 250 ? 'rgba(34,197,94,0.28)' : (tail.ms < 500 ? 'rgba(250,204,21,0.28)' : 'rgba(248,113,113,0.28)');
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(tail.x, tail.y, 2.8, 0, Math.PI * 2);
+    ctx.fillStyle = tailColor;
+    ctx.fill();
+  }
+
+  ctx.restore();
 }
 
-function initLiquidGlassDock(dock) {
-  if (!dock) return;
-  const scheduleUpdate = (force = false) => requestAnimationFrame(() => updateLiquidGlassMaps(dock, force));
-  scheduleUpdate(true);
-  if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(() => scheduleUpdate(false));
-    ro.observe(dock);
+function refreshTitlebarTelemetryView() {
+  const elPing = document.getElementById('tb-stat-ping');
+  const elJitter = document.getElementById('tb-stat-jitter');
+  const elAvg = document.getElementById('tb-stat-avg');
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const { latest, avg, jitter } = computeTelemetryMetrics();
+
+  if (elPing) {
+    if (!latest) {
+      elPing.textContent = '—';
+      elPing.style.color = '';
+    } else if (!latest.ok) {
+      elPing.textContent = t('dock.dropped');
+      elPing.style.color = isLight ? '#dc2626' : '#f87171';
+    } else {
+      elPing.textContent = `${latest.ms} ms`;
+      elPing.style.color = latest.ms < 250
+        ? (isLight ? '#16a34a' : '#4ade80')
+        : (latest.ms < 500 ? (isLight ? '#ca8a04' : '#facc15') : (isLight ? '#dc2626' : '#f87171'));
+    }
   }
-  if (typeof MutationObserver !== 'undefined') {
-    const mo = new MutationObserver(() => scheduleUpdate(true));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  if (elJitter) {
+    elJitter.textContent = jitter !== null ? `±${jitter} ms` : '—';
   }
-  window.addEventListener('resize', () => scheduleUpdate(false));
+  if (elAvg) {
+    elAvg.textContent = avg !== null ? `${avg} ms` : '—';
+  }
+
+  drawTitlebarPingGraph();
 }
+
+function copyCurrentIp(event) {
+  if (event) event.stopPropagation();
+  const ipEl = document.getElementById('ip-address');
+  const hintEl = document.getElementById('tb-ip-copy-hint');
+  if (!ipEl) return;
+  const val = (ipEl.textContent || '').trim();
+  if (!val || val.startsWith('---') || val === t('dock.ip_failed')) return;
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).catch(() => {});
+  }
+  if (hintEl) {
+    hintEl.textContent = t('dock.copied_ip');
+    hintEl.classList.add('copied');
+    if (_ipCopyResetTimer) clearTimeout(_ipCopyResetTimer);
+    _ipCopyResetTimer = setTimeout(() => {
+      hintEl.textContent = t('dock.copy_ip');
+      hintEl.classList.remove('copied');
+    }, 1500);
+  }
+}
+
+window.copyCurrentIp = copyCurrentIp;
 
 // -----------------------------------------
 // SPEED TEST MODULE (Minimalist Luminous White)

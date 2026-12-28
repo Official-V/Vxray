@@ -5,16 +5,247 @@ mod core;
 
 use core::manager::CoreManager;
 use core::settings::SettingsManager;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub static HANDING_OFF_TO_ELEVATED: AtomicBool = AtomicBool::new(false);
 static JOB_HANDLE: AtomicIsize = AtomicIsize::new(0);
+static LAST_TRAY_OPEN_MS: AtomicU64 = AtomicU64::new(0);
+
+pub struct TrayTelemetryState {
+    pub snapshot: Mutex<serde_json::Value>,
+    pub last_click: Mutex<Option<(i32, i32)>>,
+}
+
 use tauri::{
-    menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    Emitter, Manager,
 };
+
+#[cfg(not(windows))]
+use tauri::menu::{Menu, MenuItem};
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Clamps the tray popup top-left coordinates (in physical screen pixels) so it
+/// opens right above the taskbar centered over the click point and stays wholly
+/// inside the active monitor's work area.
+fn clamp_tray_popup_position(
+    click_x: i32,
+    click_y: i32,
+    popup_w: i32,
+    popup_h: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let min_x = work_left + margin;
+    let max_x = (work_right - popup_w - margin).max(min_x);
+    let x = (click_x - popup_w / 2).clamp(min_x, max_x);
+
+    let min_y = work_top + margin;
+    let max_y = (work_bottom - popup_h - margin).max(min_y);
+    let work_mid_y = work_top + (work_bottom - work_top) / 2;
+    let desired_y = if click_y >= work_mid_y {
+        // Bottom taskbar (standard Windows): sit cleanly above the work area bottom edge
+        work_bottom - popup_h - margin
+    } else {
+        // Top taskbar: drop cleanly below the top edge
+        work_top + margin
+    };
+    let y = desired_y.clamp(min_y, max_y);
+    (x, y)
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(tray_win) = app.get_webview_window("tray-popup") {
+        let _ = tray_win.hide();
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn quit_app_cleanly(app: &tauri::AppHandle) {
+    if let Some(tray_win) = app.get_webview_window("tray-popup") {
+        let _ = tray_win.hide();
+    }
+    {
+        let settings_state = app.state::<Mutex<SettingsManager>>();
+        if let Ok(s) = settings_state.lock() {
+            s.flush_stats_if_dirty();
+        };
+    }
+    let state = app.state::<Mutex<CoreManager>>();
+    let (core_p, tracker_p, tun_p) = {
+        let mut core = state.lock().unwrap();
+        core.clear_proxy_if(true);
+        core.clear_server_host_route();
+        (
+            core.take_core_process(),
+            core.take_tracker_process(),
+            core.take_tun_process(),
+        )
+    };
+    if let Some(mut p) = core_p {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
+    if let Some(mut p) = tracker_p {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
+    if let Some(mut p) = tun_p {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
+    std::process::exit(0);
+}
+
+#[cfg(windows)]
+fn get_monitor_work_area(px: i32, py: i32) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        let pt = POINT { x: px, y: py };
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon == 0 {
+            return None;
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return None;
+        }
+        Some((
+            mi.rcWork.left,
+            mi.rcWork.top,
+            mi.rcWork.right,
+            mi.rcWork.bottom,
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn position_and_toggle_tray_popup(app: &tauri::AppHandle, click_x: f64, click_y: f64) {
+    let Some(tray_win) = app.get_webview_window("tray-popup") else {
+        return;
+    };
+
+    if tray_win.is_visible().unwrap_or(false) {
+        let _ = tray_win.hide();
+        return;
+    }
+
+    let scale = tray_win.scale_factor().unwrap_or(1.0);
+    let size = tray_win
+        .outer_size()
+        .unwrap_or_else(|_| tauri::PhysicalSize::new((288.0 * scale) as u32, (304.0 * scale) as u32));
+    let popup_w = size.width as i32;
+    let popup_h = size.height as i32;
+    let cx = click_x.round() as i32;
+    let cy = click_y.round() as i32;
+    let margin = (8.0 * scale).round() as i32;
+
+    {
+        let tray_state = app.state::<TrayTelemetryState>();
+        if let Ok(mut guard) = tray_state.last_click.lock() {
+            *guard = Some((cx, cy));
+        };
+    }
+
+    if let Some((wl, wt, wr, wb)) = get_monitor_work_area(cx, cy) {
+        let (x, y) = clamp_tray_popup_position(cx, cy, popup_w, popup_h, wl, wt, wr, wb, margin);
+        let _ = tray_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    }
+
+    LAST_TRAY_OPEN_MS.store(now_epoch_ms(), Ordering::SeqCst);
+    let _ = tray_win.show();
+    let _ = tray_win.set_focus();
+    let _ = app.emit_to("tray-popup", "tray-popup-shown", ());
+}
+
+#[tauri::command]
+fn update_tray_state(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, TrayTelemetryState>,
+    snapshot: serde_json::Value,
+) {
+    if let Ok(mut guard) = state.snapshot.lock() {
+        *guard = snapshot.clone();
+    }
+    let _ = app.emit_to("tray-popup", "tray-state-update", &snapshot);
+}
+
+#[tauri::command]
+fn get_tray_state(state: tauri::State<'_, TrayTelemetryState>) -> serde_json::Value {
+    state
+        .snapshot
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| serde_json::json!({ "state": "offline" }))
+}
+
+#[tauri::command]
+fn tray_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, TrayTelemetryState>,
+    action: String,
+) {
+    if let Some(h_str) = action.strip_prefix("resize:") {
+        if let Ok(logical_h) = h_str.parse::<f64>() {
+            let clamped_h = logical_h.clamp(170.0, 420.0);
+            if let Some(tray_win) = app.get_webview_window("tray-popup") {
+                let _ = tray_win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(288.0, clamped_h)));
+                #[cfg(windows)]
+                {
+                    let last_click = state.last_click.lock().ok().and_then(|g| *g);
+                    if let Some((cx, cy)) = last_click {
+                        let scale = tray_win.scale_factor().unwrap_or(1.0);
+                        let popup_w = (288.0 * scale).round() as i32;
+                        let popup_h = (clamped_h * scale).round() as i32;
+                        let margin = (8.0 * scale).round() as i32;
+                        if let Some((wl, wt, wr, wb)) = get_monitor_work_area(cx, cy) {
+                            let (x, y) = clamp_tray_popup_position(
+                                cx, cy, popup_w, popup_h, wl, wt, wr, wb, margin,
+                            );
+                            let _ = tray_win.set_position(tauri::Position::Physical(
+                                tauri::PhysicalPosition::new(x, y),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    match action.as_str() {
+        "show" => show_main_window(&app),
+        "quit" => quit_app_cleanly(&app),
+        "hide" => {
+            if let Some(tray_win) = app.get_webview_window("tray-popup") {
+                let _ = tray_win.hide();
+            }
+        }
+        "toggle_tun" => {
+            let _ = app.emit_to("main", "tray-toggle-tun", ());
+        }
+        _ => {}
+    }
+}
 
 fn setup_job_object() {
     #[cfg(windows)]
@@ -279,6 +510,10 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .manage(Mutex::new(core_manager))
         .manage(Mutex::new(settings_manager))
+        .manage(TrayTelemetryState {
+            snapshot: Mutex::new(serde_json::json!({ "state": "offline" })),
+            last_click: Mutex::new(None),
+        })
         .setup(|app| {
             let app_handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -320,70 +555,54 @@ fn main() {
                 core.clear_system_proxy();
             }
 
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let show_i = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
-
+            #[cfg(windows)]
             let _tray = TrayIconBuilder::new()
-                .menu(&menu)
                 .icon(app.default_window_icon().unwrap().clone())
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "quit" => {
-                        {
-                            let settings_state = app.state::<Mutex<SettingsManager>>();
-                            if let Ok(s) = settings_state.lock() {
-                                s.flush_stats_if_dirty();
-                            };
-                        }
-                        let state = app.state::<Mutex<CoreManager>>();
-                        let (core_p, tracker_p, tun_p) = {
-                            let mut core = state.lock().unwrap();
-                            core.clear_proxy_if(true);
-                            core.clear_server_host_route();
-                            (
-                                core.take_core_process(),
-                                core.take_tracker_process(),
-                                core.take_tun_process(),
-                            )
-                        };
-                        if let Some(mut p) = core_p {
-                            let _ = p.kill();
-                            let _ = p.wait();
-                        }
-                        if let Some(mut p) = tracker_p {
-                            let _ = p.kill();
-                            let _ = p.wait();
-                        }
-                        if let Some(mut p) = tun_p {
-                            let _ = p.kill();
-                            let _ = p.wait();
-                        }
-                        std::process::exit(0);
-                    }
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
-                    }
-                    _ => {}
-                })
+                .tooltip("Vxray")
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
+                        button,
                         button_state: MouseButtonState::Up,
+                        position,
                         ..
                     } = event
                     {
-                        if let Some(window) = tray.app_handle().get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
+                        match button {
+                            MouseButton::Left => show_main_window(tray.app_handle()),
+                            MouseButton::Right => {
+                                position_and_toggle_tray_popup(tray.app_handle(), position.x, position.y);
+                            }
+                            _ => {}
                         }
                     }
                 })
                 .build(app)?;
+
+            #[cfg(not(windows))]
+            let _tray = {
+                let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+                let show_i = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+                TrayIconBuilder::new()
+                    .menu(&menu)
+                    .icon(app.default_window_icon().unwrap().clone())
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "quit" => quit_app_cleanly(app),
+                        "show" => show_main_window(app),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main_window(tray.app_handle());
+                        }
+                    })
+                    .build(app)?
+            };
 
             // Handle start-minimized: if auto_start + start_minimized are both on AND launched via --autostart, hide the window
             {
@@ -407,8 +626,14 @@ fn main() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                window.hide().unwrap();
+                let _ = window.hide();
                 api.prevent_close();
+            }
+            tauri::WindowEvent::Focused(false) if window.label() == "tray-popup" => {
+                let elapsed = now_epoch_ms().saturating_sub(LAST_TRAY_OPEN_MS.load(Ordering::SeqCst));
+                if elapsed > 180 {
+                    let _ = window.hide();
+                }
             }
             _ => {}
         })
@@ -492,14 +717,17 @@ fn main() {
             crate::core::update::install_update,
             crate::core::update::get_system_info,
             crate::core::update::get_app_version,
-            crate::core::update::open_external_url])
+            crate::core::update::open_external_url,
+            update_tray_state,
+            get_tray_state,
+            tray_action])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_handoff_args;
+    use super::{clamp_tray_popup_position, parse_handoff_args};
 
     #[test]
     fn parse_handoff_args_extracts_pid_and_autostart() {
@@ -517,5 +745,18 @@ mod tests {
             "--autostart".to_string(),
         ];
         assert_eq!(parse_handoff_args(&b), (9001, true));
+    }
+
+    #[test]
+    fn clamp_tray_popup_stays_inside_work_area() {
+        // Bottom-right corner click on 1920x1080 monitor (work area 1920x1040)
+        let (x, y) = clamp_tray_popup_position(1850, 1060, 280, 280, 0, 0, 1920, 1040, 8);
+        assert_eq!(x, 1920 - 280 - 8);
+        assert_eq!(y, 1040 - 280 - 8);
+
+        // Top taskbar click
+        let (tx, ty) = clamp_tray_popup_position(1600, 18, 280, 280, 0, 40, 1920, 1080, 8);
+        assert_eq!(tx, 1600 - 140);
+        assert_eq!(ty, 48);
     }
 }

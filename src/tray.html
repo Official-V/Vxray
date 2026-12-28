@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vxray Tray</title>
+  <style>
+    @font-face {
+      font-family: 'Vazirmatn';
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url('assets/vazirmatn-arabic-400-normal.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      font-style: normal;
+      font-weight: 600;
+      font-display: swap;
+      src: url('assets/vazirmatn-arabic-600-normal.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'Vazirmatn';
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+      src: url('assets/vazirmatn-arabic-700-normal.woff2') format('woff2');
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --solid: #ffffff;
+      --solid-inv: #000000;
+      --surface-3: #101010;
+      --surface-2: #121212;
+      --line-2: #333333;
+      --text-strong: #f5f7fa;
+      --text-muted: #a0a0a0;
+      --text-faint: #888888;
+      --ov-003: rgba(255, 255, 255, 0.03);
+      --ov-005: rgba(255, 255, 255, 0.05);
+      --ov-006: rgba(255, 255, 255, 0.06);
+      --ov-007: rgba(255, 255, 255, 0.07);
+      --ov-008: rgba(255, 255, 255, 0.08);
+      --ov-010: rgba(255, 255, 255, 0.10);
+      --ov-012: rgba(255, 255, 255, 0.12);
+      --ov-015: rgba(255, 255, 255, 0.15);
+    }
+
+    html[data-theme="light"] {
+      --solid: #0f172a;
+      --solid-inv: #ffffff;
+      --surface-3: #ffffff;
+      --surface-2: #f1f5f9;
+      --line-2: #cbd5e1;
+      --text-strong: #0f172a;
+      --text-muted: #475569;
+      --text-faint: #64748b;
+      --ov-003: rgba(15, 23, 42, 0.03);
+      --ov-005: rgba(15, 23, 42, 0.05);
+      --ov-006: rgba(15, 23, 42, 0.06);
+      --ov-007: rgba(15, 23, 42, 0.07);
+      --ov-008: rgba(15, 23, 42, 0.08);
+      --ov-010: rgba(15, 23, 42, 0.10);
+      --ov-012: rgba(15, 23, 42, 0.12);
+      --ov-015: rgba(15, 23, 42, 0.15);
+    }
+
+    html, body {
+      background: transparent;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+      color: var(--text-strong);
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    html[lang="fa"] body,
+    html[lang="fa"] button {
+      font-family: 'Vazirmatn', 'Inter', system-ui, sans-serif;
+    }
+
+    body {
+      padding: 10px;
+    }
+
+    .tray-card {
+      width: 268px;
+      padding: 10px 11px;
+      border-radius: 12px;
+      background: var(--surface-3);
+      border: 1px solid var(--ov-012);
+      box-shadow:
+        0 12px 28px -4px rgba(0, 0, 0, 0.72),
+        0 2px 8px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 var(--ov-006);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      animation: trayPopIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html[data-theme="light"] .tray-card {
+      box-shadow:
+        0 12px 28px -4px rgba(15, 23, 42, 0.2),
+        0 2px 8px rgba(15, 23, 42, 0.09);
+    }
+
+    @keyframes trayPopIn {
+      from { opacity: 0; transform: translateY(4px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .tray-head {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+
+    .tray-status-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tray-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #64748b;
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+    .tray-card.offline    .tray-dot { background: #64748b; box-shadow: none; }
+    .tray-card.online     .tray-dot { background: #94a3b8; box-shadow: 0 0 6px rgba(148, 163, 184, 0.45); }
+    .tray-card.processing .tray-dot { background: #facc15; box-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
+    .tray-card.timeout    .tray-dot { background: #f87171; box-shadow: 0 0 8px rgba(248, 113, 113, 0.75); }
+    .tray-card.connected  .tray-dot { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.8); }
+
+    .tray-status-text {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-strong);
+      letter-spacing: -0.01em;
+    }
+
+    .tray-sub {
+      font-size: 10.5px;
+      color: var(--text-faint);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tray-box {
+      background: var(--ov-003);
+      border: 1px solid var(--ov-007);
+      border-radius: 9px;
+    }
+
+    .tray-graph-box {
+      padding: 6px 8px 5px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tray-graph-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tray-graph-label {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-faint);
+      letter-spacing: 0.02em;
+    }
+
+    .tray-graph-scale {
+      font-size: 9.5px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-faint);
+    }
+
+    .tray-canvas-wrap {
+      position: relative;
+      width: 100%;
+      height: 44px;
+    }
+
+    .tray-canvas {
+      width: 100%;
+      height: 44px;
+      display: block;
+    }
+
+    .tray-graph-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10.5px;
+      color: var(--text-faint);
+      pointer-events: none;
+    }
+
+    .tray-metrics {
+      display: grid;
+      grid-template-columns: 1fr 1px 1fr 1px 1fr;
+      align-items: center;
+      padding: 5px 4px;
+    }
+
+    .tray-m-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--ov-008);
+    }
+
+    .tray-m-cell {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1px;
+    }
+
+    .tray-m-lbl {
+      font-size: 9.5px;
+      font-weight: 600;
+      color: var(--text-faint);
+    }
+
+    .tray-m-val {
+      font-size: 11.5px;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-strong);
+    }
+
+    .tray-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: var(--ov-003);
+      border: 1px solid var(--ov-007);
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .tray-row:hover {
+      background: var(--ov-007);
+      border-color: var(--ov-015);
+    }
+
+    .tray-ip-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .tray-flag {
+      width: 16px;
+      height: 11px;
+      border-radius: 2px;
+      object-fit: cover;
+      flex-shrink: 0;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+
+    .tray-ip {
+      font-size: 11px;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      color: var(--text-strong);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: filter 0.2s ease;
+    }
+
+    .tray-ip.spoiler {
+      filter: blur(5px);
+    }
+
+    .tray-row:hover .tray-ip.spoiler {
+      filter: blur(0);
+    }
+
+    .tray-copy {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-faint);
+      flex-shrink: 0;
+      transition: color 0.15s ease;
+    }
+
+    .tray-row:hover .tray-copy {
+      color: var(--text-strong);
+    }
+
+    .tray-copy.copied {
+      color: #4ade80 !important;
+    }
+
+    html[data-theme="light"] .tray-copy.copied {
+      color: #16a34a !important;
+    }
+
+    /* Exact small sliding TUN toggle switch */
+    .tray-tun-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-strong);
+      letter-spacing: 0.02em;
+    }
+
+    .toggle-switch {
+      position: relative;
+      display: inline-block;
+      width: 50px;
+      height: 26px;
+      flex-shrink: 0;
+      transform: scale(0.60);
+      transform-origin: center right;
+      margin: -5px 0 -5px -18px;
+      pointer-events: none;
+    }
+
+    .toggle-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .toggle-slider {
+      position: absolute;
+      inset: 0;
+      background-color: var(--surface-2);
+      border: 1.5px solid var(--line-2);
+      border-radius: 13px;
+      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .toggle-slider::before {
+      position: absolute;
+      content: "";
+      height: 16px;
+      width: 16px;
+      left: 4px;
+      bottom: 3.5px;
+      background-color: var(--solid);
+      border-radius: 50%;
+      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .toggle-switch input:checked + .toggle-slider {
+      background-color: var(--solid);
+      border-color: var(--solid);
+    }
+
+    .toggle-switch input:checked + .toggle-slider::before {
+      transform: translateX(24px);
+      background-color: var(--solid-inv);
+    }
+
+    /* Bottom Show + Quit Actions */
+    .tray-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 1px;
+    }
+
+    .tray-btn {
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--ov-010);
+      background: var(--ov-005);
+      color: var(--text-strong);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .tray-btn:hover {
+      background: var(--ov-012);
+      border-color: var(--ov-015);
+    }
+
+    .tray-btn-quit:hover {
+      background: rgba(248, 113, 113, 0.15);
+      border-color: rgba(248, 113, 113, 0.38);
+      color: #f87171;
+    }
+
+    html[data-theme="light"] .tray-btn-quit:hover {
+      background: rgba(220, 38, 38, 0.1);
+      border-color: rgba(220, 38, 38, 0.35);
+      color: #dc2626;
+    }
+
+    /* RTL alignment inside tray card when Persian is active */
+    html[data-rtl="true"] .tray-head,
+    html[data-rtl="true"] .tray-sub {
+      text-align: right;
+    }
+    html[data-rtl="true"] .tray-status-row,
+    html[data-rtl="true"] .tray-graph-top,
+    html[data-rtl="true"] .tray-tun-row,
+    html[data-rtl="true"] .tray-actions {
+      flex-direction: row-reverse;
+    }
+    html[data-rtl="true"] .toggle-switch {
+      transform-origin: center left;
+      margin: -5px -18px -5px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="tray-card offline" id="tray-card">
+    <div class="tray-head">
+      <div class="tray-status-row">
+        <span class="tray-dot"></span>
+        <span class="tray-status-text" id="tray-status">Offline</span>
+      </div>
+      <span class="tray-sub" id="tray-sub">Waiting for network...</span>
+    </div>
+
+    <div class="tray-box tray-graph-box">
+      <div class="tray-graph-top">
+        <span class="tray-graph-label" id="lbl-graph">Connection Graph</span>
+        <span class="tray-graph-scale" id="tray-scale">—</span>
+      </div>
+      <div class="tray-canvas-wrap">
+        <canvas class="tray-canvas" id="tray-canvas" width="244" height="44"></canvas>
+        <div class="tray-graph-empty" id="tray-empty">Waiting for live signal...</div>
+      </div>
+    </div>
+
+    <div class="tray-box tray-metrics">
+      <div class="tray-m-cell">
+        <span class="tray-m-lbl" id="lbl-ping">Ping</span>
+        <span class="tray-m-val" id="val-ping">—</span>
+      </div>
+      <div class="tray-m-sep"></div>
+      <div class="tray-m-cell">
+        <span class="tray-m-lbl" id="lbl-jitter">Jitter</span>
+        <span class="tray-m-val" id="val-jitter">—</span>
+      </div>
+      <div class="tray-m-sep"></div>
+      <div class="tray-m-cell">
+        <span class="tray-m-lbl" id="lbl-avg">Avg</span>
+        <span class="tray-m-val" id="val-avg">—</span>
+      </div>
+    </div>
+
+    <div class="tray-row" id="tray-ip-row" onclick="copyTrayIp()">
+      <div class="tray-ip-left">
+        <img class="tray-flag" id="tray-flag" src="" alt="" style="display:none;">
+        <span class="tray-ip" id="tray-ip">---.---.---.---</span>
+      </div>
+      <span class="tray-copy" id="tray-copy">Copy</span>
+    </div>
+
+    <div class="tray-row tray-tun-row" id="tray-tun-row" onclick="triggerTrayTun()">
+      <span class="tray-tun-label" id="lbl-tun">TUN Mode</span>
+      <label class="toggle-switch">
+        <input type="checkbox" id="tray-tun-check">
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+
+    <div class="tray-actions">
+      <button type="button" class="tray-btn" id="btn-show" onclick="trayAction('show')">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><polyline points="9 15 15 9"></polyline><polyline points="10 9 15 9 15 14"></polyline></svg>
+        <span id="lbl-show">Show</span>
+      </button>
+      <button type="button" class="tray-btn tray-btn-quit" id="btn-quit" onclick="trayAction('quit')">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+        <span id="lbl-quit">Quit</span>
+      </button>
+    </div>
+  </div>
+
+  <script src="i18n-strings.js"></script>
+  <script>
+    const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+    const RTL_LANGS = new Set(['fa', 'ar', 'he', 'ur']);
+    let currentLang = 'en';
+    let lastSnapshot = null;
+    let copyTimer = null;
+    let lastReportedHeight = 0;
+
+    function tr(key) {
+      if (typeof I18N_STRINGS === 'undefined') return key;
+      const entry = I18N_STRINGS[key];
+      if (!entry) return key;
+      return entry[currentLang] || entry.en || key;
+    }
+
+    function applyLocale(lang) {
+      currentLang = lang || 'en';
+      document.documentElement.lang = currentLang;
+      document.documentElement.dataset.rtl = RTL_LANGS.has(currentLang) ? 'true' : 'false';
+      document.getElementById('lbl-graph').textContent = tr('dock.connection_graph');
+      document.getElementById('tray-empty').textContent = tr('dock.graph_waiting');
+      document.getElementById('lbl-ping').textContent = tr('speedtest.ping');
+      document.getElementById('lbl-jitter').textContent = tr('speedtest.jitter');
+      document.getElementById('lbl-avg').textContent = tr('dock.avg_ping');
+      document.getElementById('lbl-tun').textContent = tr('tray.tun_mode');
+      document.getElementById('lbl-show').textContent = tr('tray.show');
+      document.getElementById('lbl-quit').textContent = tr('tray.quit');
+      const copyEl = document.getElementById('tray-copy');
+      if (copyEl && !copyEl.classList.contains('copied')) {
+        copyEl.textContent = tr('dock.copy_ip');
+      }
+    }
+
+    function drawGraph(history) {
+      const canvas = document.getElementById('tray-canvas');
+      const emptyEl = document.getElementById('tray-empty');
+      const scaleEl = document.getElementById('tray-scale');
+      if (!canvas) return;
+
+      const list = Array.isArray(history) ? history : [];
+      const hasSamples = list.length > 0;
+      if (emptyEl) emptyEl.style.display = hasSamples ? 'none' : 'flex';
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = canvas.clientWidth || 244;
+      const cssH = canvas.clientHeight || 44;
+      if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      const gridColor = isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.06)';
+      const goodColor = isLight ? '#16a34a' : '#22c55e';
+      const warnColor = isLight ? '#ca8a04' : '#facc15';
+      const badColor = isLight ? '#dc2626' : '#f87171';
+
+      ctx.strokeStyle = gridColor;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      [0.25, 0.5, 0.75].forEach((f) => {
+        const gy = Math.round(cssH * f) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(cssW, gy);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+
+      if (!hasSamples) {
+        if (scaleEl) scaleEl.textContent = '—';
+        ctx.restore();
+        return;
+      }
+
+      const validMs = list.filter(p => p && p.ok && p.ms !== null).map(p => p.ms);
+      const rawMax = validMs.length ? Math.max(...validMs) : 120;
+      const maxScale = Math.max(120, Math.ceil((rawMax * 1.25) / 50) * 50);
+      if (scaleEl) scaleEl.textContent = `0–${maxScale} ms`;
+
+      const padTop = 5;
+      const padBot = 5;
+      const usableH = cssH - padTop - padBot;
+      const slots = 32;
+      const stepX = cssW / (slots - 1);
+      const startSlot = Math.max(0, slots - list.length);
+
+      const pts = list.map((sample, idx) => {
+        const x = (startSlot + idx) * stepX;
+        if (!sample || !sample.ok || sample.ms === null) {
+          return { x, y: cssH - padBot, ok: false, ms: null };
+        }
+        const clamped = Math.min(maxScale, Math.max(0, sample.ms));
+        const y = padTop + usableH * (1 - clamped / maxScale);
+        return { x, y, ok: true, ms: sample.ms };
+      });
+
+      for (const p of pts) {
+        if (!p.ok) {
+          ctx.fillStyle = isLight ? 'rgba(220, 38, 38, 0.14)' : 'rgba(248, 113, 113, 0.16)';
+          ctx.fillRect(p.x - Math.max(2, stepX * 0.35), padTop, Math.max(4, stepX * 0.7), usableH);
+          ctx.beginPath();
+          ctx.arc(p.x, cssH - padBot, 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = badColor;
+          ctx.fill();
+        }
+      }
+
+      let seg = [];
+      const flush = () => {
+        if (!seg.length) return;
+        const segAvg = seg.reduce((s, p) => s + p.ms, 0) / seg.length;
+        const lineColor = segAvg < 250 ? goodColor : (segAvg < 500 ? warnColor : badColor);
+        const fillRgb = segAvg < 250 ? (isLight ? '22,163,74' : '34,197,94')
+          : (segAvg < 500 ? '250,204,21' : '248,113,113');
+
+        if (seg.length === 1) {
+          ctx.beginPath();
+          ctx.arc(seg[0].x, seg[0].y, 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = lineColor;
+          ctx.fill();
+          seg = [];
+          return;
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(seg[0].x, seg[0].y);
+        for (let j = 1; j < seg.length; j++) {
+          const prev = seg[j - 1];
+          const cur = seg[j];
+          ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + cur.x) * 0.5, (prev.y + cur.y) * 0.5);
+        }
+        const last = seg[seg.length - 1];
+        ctx.lineTo(last.x, last.y);
+        ctx.lineTo(last.x, cssH - padBot);
+        ctx.lineTo(seg[0].x, cssH - padBot);
+        ctx.closePath();
+
+        const grad = ctx.createLinearGradient(0, padTop, 0, cssH - padBot);
+        grad.addColorStop(0, `rgba(${fillRgb}, 0.28)`);
+        grad.addColorStop(1, `rgba(${fillRgb}, 0.01)`);
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(seg[0].x, seg[0].y);
+        for (let j = 1; j < seg.length; j++) {
+          const prev = seg[j - 1];
+          const cur = seg[j];
+          ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + cur.x) * 0.5, (prev.y + cur.y) * 0.5);
+        }
+        ctx.lineTo(last.x, last.y);
+        ctx.strokeStyle = lineColor;
+        ctx.lineWidth = 1.9;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        seg = [];
+      };
+
+      for (const p of pts) {
+        if (p.ok) seg.push(p);
+        else flush();
+      }
+      flush();
+
+      const tail = pts[pts.length - 1];
+      if (tail && tail.ok) {
+        const tailColor = tail.ms < 250 ? goodColor : (tail.ms < 500 ? warnColor : badColor);
+        ctx.beginPath();
+        ctx.arc(tail.x, tail.y, 4.8, 0, Math.PI * 2);
+        ctx.fillStyle = tail.ms < 250 ? 'rgba(34,197,94,0.28)' : (tail.ms < 500 ? 'rgba(250,204,21,0.28)' : 'rgba(248,113,113,0.28)');
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(tail.x, tail.y, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = tailColor;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function renderSnapshot(snap) {
+      if (!snap || typeof snap !== 'object') return;
+      lastSnapshot = snap;
+
+      const theme = snap.theme === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', theme);
+      applyLocale(snap.lang || 'en');
+
+      const card = document.getElementById('tray-card');
+      const state = snap.state || 'offline';
+      card.className = 'tray-card ' + state;
+
+      document.getElementById('tray-status').textContent = snap.statusText || tr('status.offline');
+      document.getElementById('tray-sub').textContent = snap.subtitle || tr('status.waiting_network');
+
+      const isLight = theme === 'light';
+      const elPing = document.getElementById('val-ping');
+      const elJitter = document.getElementById('val-jitter');
+      const elAvg = document.getElementById('val-avg');
+
+      if (!snap.latestPing) {
+        elPing.textContent = '—';
+        elPing.style.color = '';
+      } else if (!snap.latestPing.ok) {
+        elPing.textContent = tr('dock.dropped');
+        elPing.style.color = isLight ? '#dc2626' : '#f87171';
+      } else {
+        const ms = snap.latestPing.ms;
+        elPing.textContent = `${ms} ms`;
+        elPing.style.color = ms < 250
+          ? (isLight ? '#16a34a' : '#4ade80')
+          : (ms < 500 ? (isLight ? '#ca8a04' : '#facc15') : (isLight ? '#dc2626' : '#f87171'));
+      }
+
+      elJitter.textContent = (typeof snap.jitter === 'number') ? `±${snap.jitter} ms` : '—';
+      elAvg.textContent = (typeof snap.avg === 'number') ? `${snap.avg} ms` : '—';
+
+      const ipEl = document.getElementById('tray-ip');
+      ipEl.textContent = snap.ip || '---.---.---.---';
+      ipEl.classList.toggle('spoiler', !!snap.ipBlurred);
+
+      const flagEl = document.getElementById('tray-flag');
+      if (snap.flagSrc) {
+        flagEl.src = snap.flagSrc;
+        flagEl.style.display = 'inline';
+      } else {
+        flagEl.style.display = 'none';
+      }
+
+      const tunCheck = document.getElementById('tray-tun-check');
+      if (tunCheck) tunCheck.checked = !!snap.tunEnabled;
+
+      drawGraph(snap.history || []);
+      syncHeightToContent();
+    }
+
+    function syncHeightToContent() {
+      const card = document.getElementById('tray-card');
+      if (!card) return;
+      const h = Math.ceil(card.getBoundingClientRect().height + 20);
+      if (h > 120 && Math.abs(h - lastReportedHeight) >= 2) {
+        lastReportedHeight = h;
+        invoke('tray_action', { action: 'resize:' + h }).catch(() => {});
+      }
+    }
+
+    function trayAction(action) {
+      invoke('tray_action', { action }).catch(() => {});
+    }
+
+    function triggerTrayTun() {
+      const cb = document.getElementById('tray-tun-check');
+      if (cb) cb.checked = !cb.checked;
+      trayAction('toggle_tun');
+    }
+
+    function copyTrayIp() {
+      const ip = (document.getElementById('tray-ip').textContent || '').trim();
+      if (!ip || ip.startsWith('---') || ip === tr('dock.ip_failed')) return;
+      invoke('copy_to_clipboard', { text: ip }).catch(() => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(ip).catch(() => {});
+        }
+      });
+      const copyEl = document.getElementById('tray-copy');
+      copyEl.textContent = tr('dock.copied_ip');
+      copyEl.classList.add('copied');
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyEl.textContent = tr('dock.copy_ip');
+        copyEl.classList.remove('copied');
+      }, 1400);
+    }
+
+    function refreshFromHost() {
+      invoke('get_tray_state').then(renderSnapshot).catch(() => {});
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') trayAction('hide');
+    });
+
+    window.addEventListener('focus', refreshFromHost);
+
+    window.addEventListener('DOMContentLoaded', () => {
+      refreshFromHost();
+      if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+        window.__TAURI__.event.listen('tray-state-update', (ev) => renderSnapshot(ev.payload)).catch(() => {});
+        window.__TAURI__.event.listen('tray-popup-shown', () => refreshFromHost()).catch(() => {});
+      }
+    });
+  </script>
+</body>
+</html>

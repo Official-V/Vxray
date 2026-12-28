@@ -40,6 +40,9 @@ const I18N_STRINGS = {
   "dock.dropped": { en: "Drop", fa: "قطعی", ru: "Обрыв", zh: "断开", tr: "Kopma" },
   "dock.mode_tun": { en: "TUN", fa: "TUN", ru: "TUN", zh: "TUN", tr: "TUN" },
   "dock.mode_proxy": { en: "PROXY", fa: "پروکسی", ru: "ПРОКСИ", zh: "代理", tr: "PROXY" },
+  "tray.show": { en: "Show", fa: "نمایش", ru: "Показать", zh: "显示", tr: "Göster" },
+  "tray.quit": { en: "Quit", fa: "خروج", ru: "Выход", zh: "退出", tr: "Çıkış" },
+  "tray.tun_mode": { en: "TUN Mode", fa: "حالت TUN", ru: "Режим TUN", zh: "TUN 模式", tr: "TUN Modu" },
 
   // ---- Common actions ----
   "common.connect": { en: "Connect", fa: "اتصال", ru: "Подключить", zh: "连接", tr: "Bağlan" },

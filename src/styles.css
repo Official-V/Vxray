@@ -4826,23 +4826,23 @@ html[data-theme="light"] .sub-act-btn.btn-update.is-updating svg {
 .tb-status.timeout    .dock-dot { background: #f87171; box-shadow: 0 0 8px rgba(248, 113, 113, 0.75); }
 .tb-status.connected  .dock-dot { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.8); }
 
-/* Discord-Style Hover Telemetry Popover */
+/* Discord-Style Hover Telemetry Popover (exact Vxray neutral theme tokens, compact height) */
 .tb-telemetry-popover {
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
-  width: 296px;
-  padding: 13px 14px 12px;
-  border-radius: 14px;
-  background: #101014;
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  width: 266px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--surface-3);
+  border: 1px solid var(--ov-012);
   box-shadow:
-    0 20px 44px -8px rgba(0, 0, 0, 0.78),
-    0 4px 14px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    0 18px 38px -6px rgba(0, 0, 0, 0.82),
+    0 4px 12px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 var(--ov-006);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
   opacity: 0;
   visibility: hidden;
   transform: translateY(-6px) scale(0.985);
@@ -4871,24 +4871,24 @@ html[data-theme="light"] .sub-act-btn.btn-update.is-updating svg {
 }
 
 html[data-theme="light"] .tb-telemetry-popover {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.11);
+  background: var(--surface-3);
+  border-color: var(--ov-012);
   box-shadow:
-    0 18px 40px -8px rgba(15, 23, 42, 0.18),
+    0 16px 36px -6px rgba(15, 23, 42, 0.16),
     0 4px 12px rgba(15, 23, 42, 0.08);
 }
 
 .tb-pop-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .tb-pop-status-col {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   flex: 1;
 }
@@ -4896,61 +4896,33 @@ html[data-theme="light"] .tb-telemetry-popover {
 .tb-pop-status-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .tb-pop-status-text {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--text-strong);
   letter-spacing: -0.01em;
 }
 
 .tb-pop-sub {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tb-pop-mode-badge {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--ov-007);
-  border: 1px solid var(--ov-012);
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.tb-pop-mode-badge.is-tun {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.32);
-  color: #ffffff;
-}
-
-html[data-theme="light"] .tb-pop-mode-badge.is-tun {
-  background: #0f172a;
-  border-color: #0f172a;
-  color: #ffffff;
-}
-
-/* Discord-style Connection Graph container */
+/* Compact Discord-style Connection Graph container */
 .tb-graph-box {
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--ov-003);
   border: 1px solid var(--ov-007);
-  border-radius: 10px;
-  padding: 8px 10px 6px;
+  border-radius: 9px;
+  padding: 6px 8px 5px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-}
-
-html[data-theme="light"] .tb-graph-box {
-  background: rgba(15, 23, 42, 0.03);
+  gap: 4px;
 }
 
 .tb-graph-top {
@@ -4960,14 +4932,14 @@ html[data-theme="light"] .tb-graph-box {
 }
 
 .tb-graph-label {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   color: var(--text-faint);
   letter-spacing: 0.02em;
 }
 
 .tb-graph-scale {
-  font-size: 10px;
+  font-size: 9.5px;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
@@ -4976,12 +4948,12 @@ html[data-theme="light"] .tb-graph-box {
 .tb-graph-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 72px;
+  height: 44px;
 }
 
 .tb-ping-canvas {
   width: 100%;
-  height: 72px;
+  height: 44px;
   display: block;
 }
 
@@ -4991,25 +4963,25 @@ html[data-theme="light"] .tb-graph-box {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-faint);
   pointer-events: none;
 }
 
-/* 3-Column Metrics Row: Ping / Jitter / Avg */
+/* Compact 3-Column Metrics Row: Ping / Jitter / Avg */
 .tb-metrics-row {
   display: grid;
   grid-template-columns: 1fr 1px 1fr 1px 1fr;
   align-items: center;
   background: var(--ov-003);
   border: 1px solid var(--ov-007);
-  border-radius: 10px;
-  padding: 7px 4px;
+  border-radius: 9px;
+  padding: 5px 4px;
 }
 
 .tb-metric-sep {
   width: 1px;
-  height: 22px;
+  height: 18px;
   background: var(--ov-008);
 }
 
@@ -5017,32 +4989,32 @@ html[data-theme="light"] .tb-graph-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
 }
 
 .tb-metric-lbl {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   color: var(--text-faint);
   letter-spacing: 0.02em;
 }
 
 .tb-metric-val {
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 700;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--text-strong);
 }
 
-/* Footer Flag + Click-to-Copy IP */
+/* Compact Footer Flag + Click-to-Copy IP */
 .tb-pop-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
-  border-radius: 9px;
+  padding: 5px 8px;
+  border-radius: 8px;
   background: var(--ov-003);
   border: 1px solid var(--ov-007);
   cursor: pointer;
@@ -5057,13 +5029,13 @@ html[data-theme="light"] .tb-graph-box {
 .tb-ip-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 
 .dock-flag {
-  width: 17px;
-  height: 12px;
+  width: 16px;
+  height: 11px;
   border-radius: 2px;
   object-fit: cover;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
@@ -5071,7 +5043,7 @@ html[data-theme="light"] .tb-graph-box {
 }
 
 .tb-ip-text {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   color: var(--text-strong);
@@ -5082,7 +5054,7 @@ html[data-theme="light"] .tb-graph-box {
 }
 
 .tb-ip-copy {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   color: var(--text-faint);
   flex-shrink: 0;
@@ -5101,7 +5073,7 @@ html[data-theme="light"] .tb-ip-copy.copied {
   color: #16a34a !important;
 }
 
-/* ===== Compact Sidebar TUN Button (Directly Above Connect Button) ===== */
+/* ===== Real Sliding TUN Toggle Directly Above Sidebar Connect Button ===== */
 .sidebar-tun-wrap {
   width: 100%;
   padding: 0 14px;
@@ -5116,137 +5088,74 @@ html[data-theme="light"] .tb-ip-copy.copied {
   padding: 0;
 }
 
-.sidebar-tun-btn {
+.sidebar-tun-row {
   width: 100%;
   height: 32px;
-  padding: 0 13px;
+  padding: 0 12px;
   border-radius: 10px;
-  background: var(--ov-004);
-  border: 1px solid var(--ov-01);
-  color: var(--text-faint);
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  background: var(--ov-003);
+  border: 1px solid var(--ov-008);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   cursor: pointer;
   box-sizing: border-box;
-  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.2s ease, transform 0.15s ease, width 0.25s ease;
+  user-select: none;
+  transition: background 0.16s ease, border-color 0.16s ease, width 0.25s ease, height 0.25s ease;
 }
 
-.sidebar-tun-btn:hover {
-  background: var(--ov-008);
-  border-color: var(--ov-02);
-  color: var(--text-strong);
-}
-
-.sidebar-tun-btn:active {
-  transform: scale(0.96);
-}
-
-.sidebar-tun-btn.is-active {
-  background: rgba(255, 255, 255, 0.13);
-  border-color: rgba(255, 255, 255, 0.36);
-  color: #ffffff;
-  box-shadow: 0 0 14px rgba(255, 255, 255, 0.08);
-}
-
-.sidebar-tun-btn.is-active:hover {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.5);
-}
-
-html[data-theme="light"] .sidebar-tun-btn.is-active {
-  background: #0f172a;
-  border-color: #0f172a;
-  color: #ffffff;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
-}
-
-html[data-theme="light"] .sidebar-tun-btn.is-active:hover {
-  background: #1e293b;
-  border-color: #1e293b;
-}
-
-.sidebar-tun-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.sidebar-tun-dot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  background: var(--ov-03);
-  flex-shrink: 0;
-  transition: background 0.2s ease, box-shadow 0.2s ease;
-}
-
-.sidebar-tun-btn.is-active .sidebar-tun-dot {
-  background: #ffffff;
-  box-shadow: 0 0 7px rgba(255, 255, 255, 0.85);
+.sidebar-tun-row:hover {
+  background: var(--ov-007);
+  border-color: var(--ov-015);
 }
 
 .sidebar-tun-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
   line-height: 1;
+  transition: color 0.16s ease;
 }
 
-/* Mini switch visible when sidebar is expanded */
-.sidebar-tun-switch {
-  width: 24px;
-  height: 13px;
-  border-radius: 999px;
-  background: var(--ov-016);
-  position: relative;
-  flex-shrink: 0;
-  transition: background 0.2s ease;
+.sidebar-tun-row.is-active .sidebar-tun-label,
+.sidebar-tun-row:hover .sidebar-tun-label {
+  color: var(--text-strong);
 }
 
-.sidebar-tun-knob {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--text-faint);
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  transition: left 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease;
+/* Exact small sliding toggle matching the previous dock toggle (scale 0.60 -> 30x15.6px) */
+.sidebar-tun-toggle {
+  transform: scale(0.60);
+  transform-origin: center right;
+  margin: -5px 0 -5px -18px;
 }
 
-.sidebar-tun-btn.is-active .sidebar-tun-switch {
-  background: rgba(255, 255, 255, 0.9);
-}
-
-.sidebar-tun-btn.is-active .sidebar-tun-knob {
-  left: 13px;
-  background: #09090c;
-}
-
-/* Collapsed sidebar: super sleek 52x28 mini TUN button right over the 52x52 Connect button */
-.sidebar.collapsed .sidebar-tun-btn {
+/* Collapsed sidebar: compact vertical stack (tiny TUN label over the exact small sliding toggle) */
+.sidebar.collapsed .sidebar-tun-row {
   width: 52px;
-  height: 28px;
-  padding: 0;
-  border-radius: 10px;
+  height: auto;
+  padding: 5px 0 4px;
+  flex-direction: column;
   justify-content: center;
-  font-size: 10.5px;
-  letter-spacing: 0.05em;
+  gap: 3px;
+  background: transparent;
+  border-color: transparent;
+  border-radius: 10px;
 }
 
-.sidebar.collapsed .sidebar-tun-left {
-  gap: 4px;
+.sidebar.collapsed .sidebar-tun-row:hover {
+  background: var(--ov-005);
 }
 
-.sidebar.collapsed .sidebar-tun-dot {
-  width: 5px;
-  height: 5px;
+.sidebar.collapsed .sidebar-tun-label {
+  font-size: 9.5px;
+  letter-spacing: 0.07em;
 }
 
-.sidebar.collapsed .sidebar-tun-switch {
-  display: none;
+.sidebar.collapsed .sidebar-tun-toggle {
+  transform-origin: center center;
+  margin: -5px -10px;
 }
 
 /* Authentic iOS Activity Indicator (White) */
@@ -6288,28 +6197,28 @@ html[data-theme="light"] .st-dial-tip {
   border-radius: 50%;
 }
 
-/* Single Unified Circle Start Surface — NO inner border circle! */
+/* Single Unified Circle Start Surface — clean, flat, zero shading/cloud inside */
 .st-start-ring {
   position: absolute;
   inset: 0;
   border-radius: 50%;
   border: none;
-  background: radial-gradient(circle at 50% 38%, var(--ov-008), transparent 72%);
+  background: transparent;
   color: var(--solid);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   box-shadow: none;
-  transition: background 0.22s ease, opacity 0.24s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.24s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .st-start-ring:hover {
-  background: radial-gradient(circle at 50% 38%, rgba(255, 255, 255, 0.13), transparent 74%);
+  background: transparent;
 }
 
 html[data-theme="light"] .st-start-ring:hover {
-  background: radial-gradient(circle at 50% 38%, rgba(15, 23, 42, 0.07), transparent 74%);
+  background: transparent;
 }
 
 .st-start-ring:active {

@@ -11,6 +11,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
+        "label": "main",
         "title": "Vxray",
         "width": 1050,
         "height": 720,
@@ -19,6 +20,22 @@
         "visible": false,
         "decorations": false,
         "transparent": true,
+        "dragDropEnabled": false
+      },
+      {
+        "label": "tray-popup",
+        "title": "Vxray Tray",
+        "url": "tray.html",
+        "width": 288,
+        "height": 304,
+        "resizable": false,
+        "fullscreen": false,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
         "dragDropEnabled": false
       }
     ],

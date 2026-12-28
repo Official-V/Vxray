@@ -58,7 +58,6 @@
               </div>
               <span id="dash-subtitle" class="tb-pop-sub" data-i18n="status.waiting_network">Waiting for network...</span>
             </div>
-            <span id="tb-pop-mode" class="tb-pop-mode-badge" data-i18n="dock.mode_proxy">PROXY</span>
           </div>
 
           <div class="tb-graph-box">
@@ -67,7 +66,7 @@
               <span id="tb-graph-peak" class="tb-graph-scale">—</span>
             </div>
             <div class="tb-graph-canvas-wrap">
-              <canvas id="tb-ping-graph" class="tb-ping-canvas" width="268" height="72"></canvas>
+              <canvas id="tb-ping-graph" class="tb-ping-canvas" width="244" height="44"></canvas>
               <div id="tb-graph-empty" class="tb-graph-empty" data-i18n="dock.graph_waiting">Waiting for live signal...</div>
             </div>
           </div>
@@ -150,19 +149,16 @@
         <!-- Hidden elements to keep app.js happy -->
         <span id="country-name" style="display:none;" data-i18n="status.ready">Ready</span>
         <input type="checkbox" id="tun-toggle" checked style="display:none;">
-        <input type="checkbox" id="micro-tun-checkbox" style="display:none;">
 
-        <!-- Compact TUN Mode Button directly above Connect -->
+        <!-- Real Sliding TUN Toggle directly above Connect -->
         <div class="sidebar-tun-wrap">
-          <button type="button" class="sidebar-tun-btn" id="sidebar-tun-btn" onclick="toggleTunUI()" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun" aria-pressed="false">
-            <span class="sidebar-tun-left">
-              <span class="sidebar-tun-dot" aria-hidden="true"></span>
-              <span class="sidebar-tun-label">TUN</span>
-            </span>
-            <span class="sidebar-tun-switch" aria-hidden="true">
-              <span class="sidebar-tun-knob"></span>
-            </span>
-          </button>
+          <div class="sidebar-tun-row" id="sidebar-tun-btn" role="button" tabindex="0" onclick="toggleTunUI()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleTunUI();}" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun" aria-pressed="false">
+            <span class="sidebar-tun-label">TUN</span>
+            <label class="toggle-switch sidebar-tun-toggle" style="pointer-events: none;">
+              <input type="checkbox" id="micro-tun-checkbox">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
         </div>
 
         <!-- Clean Sidebar Connect Button -->

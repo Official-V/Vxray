@@ -87,6 +87,7 @@ function animateIpAndFlag(newIp, newFlagSrc) {
       flagImg.style.display = 'none';
       flagImg.src = '';
     }
+    if (typeof syncTrayPopupState === 'function') syncTrayPopupState();
 
     const ipIn = ipAddress.animate(animIn, options);
     const flagIn = flagImg.animate(animIn, options);
@@ -105,7 +106,7 @@ let _lastDashPing = null;
 function updateSmartDash(state, pingMs = null) {
   const prevState = _lastDashState;
   _lastDashState = state;
-  _lastDashPing = pingMs;
+  _lastDashPing = (state === 'offline' || state === 'online') ? null : pingMs;
   if (typeof refreshSpeedTestRouteUi === 'function') refreshSpeedTestRouteUi();
 
   const dash = document.getElementById('lcd-network');
@@ -116,7 +117,6 @@ function updateSmartDash(state, pingMs = null) {
   const popStatus = document.getElementById('tb-pop-status');
   const subtitle = document.getElementById('dash-subtitle');
   const rimPing = document.getElementById('live-ping-rim');
-  const modeBadge = document.getElementById('tb-pop-mode');
   
   if (!dash || !icon || !title || !subtitle) return;
   
@@ -138,34 +138,31 @@ function updateSmartDash(state, pingMs = null) {
     if (rimPing) {
       rimPing.textContent = text;
       rimPing.style.color = color || 'var(--text-faint)';
+      rimPing.style.display = text ? 'inline-flex' : 'none';
     }
   };
 
   const tunSwitch = document.getElementById('tun-toggle');
   const isTun = tunSwitch ? tunSwitch.checked : false;
-  if (modeBadge) {
-    modeBadge.textContent = t(isTun ? 'dock.mode_tun' : 'dock.mode_proxy');
-    modeBadge.classList.toggle('is-tun', isTun);
-  }
   
   if (state === 'offline') {
     icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>';
     setStatusLabel(t('status.offline'));
     subtitle.textContent = t('status.waiting_network');
-    setTitlebarPing(t('dock.ping_off'), 'var(--text-faint)');
-    if (prevState === 'connected' && typeof recordTelemetrySample === 'function') {
-      recordTelemetrySample(false, null);
-    }
+    setTitlebarPing('', 'var(--text-faint)');
+    if (typeof resetTelemetryHistory === 'function') resetTelemetryHistory();
   } else if (state === 'online') {
     icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>';
     setStatusLabel(t('status.system_ready'));
     subtitle.textContent = t('status.idle');
-    setTitlebarPing('READY', 'var(--text-faint)');
+    setTitlebarPing('', 'var(--text-faint)');
+    if (typeof resetTelemetryHistory === 'function') resetTelemetryHistory();
   } else if (state === 'processing') {
     icon.innerHTML = IOS_SPINNER_HTML;
     setStatusLabel(t('status.processing'));
     subtitle.textContent = t('status.connecting_server');
     if (rimPing) {
+      rimPing.style.display = 'inline-flex';
       rimPing.innerHTML = IOS_SPINNER_HTML;
       rimPing.style.color = 'var(--text-strong)';
     }
@@ -186,11 +183,11 @@ function updateSmartDash(state, pingMs = null) {
     if (pingMs === 'Timeout') {
       setTitlebarPing('ERR', '#f87171');
     } else if (!isPingEnabled) {
-      setTitlebarPing('LIVE', '#4ade80');
+      setTitlebarPing('', '#4ade80');
     } else {
       if (pingMs === null) {
         if (rimPing && rimPing.textContent && rimPing.textContent.includes('ms')) {
-          // Preserve the last known ping value during transient updates
+          rimPing.style.display = 'inline-flex';
         } else {
           setTitlebarPing('···', 'var(--text-faint)');
         }
@@ -205,6 +202,7 @@ function updateSmartDash(state, pingMs = null) {
   }
 
   if (typeof refreshTitlebarTelemetryView === 'function') refreshTitlebarTelemetryView();
+  if (typeof syncTrayPopupState === 'function') syncTrayPopupState();
 }
 
 
@@ -232,17 +230,13 @@ function updateTunUIState() {
     microCheckbox.checked = isTun;
   }
 
-  const sidebarTunBtn = document.getElementById('sidebar-tun-btn');
-  if (sidebarTunBtn) {
-    sidebarTunBtn.classList.toggle('is-active', isTun);
-    sidebarTunBtn.setAttribute('aria-pressed', isTun ? 'true' : 'false');
+  const sidebarTunRow = document.getElementById('sidebar-tun-btn');
+  if (sidebarTunRow) {
+    sidebarTunRow.classList.toggle('is-active', isTun);
+    sidebarTunRow.setAttribute('aria-pressed', isTun ? 'true' : 'false');
   }
 
-  const modeBadge = document.getElementById('tb-pop-mode');
-  if (modeBadge) {
-    modeBadge.textContent = t(isTun ? 'dock.mode_tun' : 'dock.mode_proxy');
-    modeBadge.classList.toggle('is-tun', isTun);
-  }
+  if (typeof syncTrayPopupState === 'function') syncTrayPopupState();
 }
 
 function toggleMicroDrawer() {
@@ -298,6 +292,13 @@ async function initApp() {
     tbStatus.addEventListener('mouseenter', () => {
       if (typeof refreshTitlebarTelemetryView === 'function') refreshTitlebarTelemetryView();
     });
+  }
+
+  // Listen for TUN toggle triggered from the System Tray popup window
+  if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+    window.__TAURI__.event.listen('tray-toggle-tun', () => {
+      toggleTunUI();
+    }).catch(() => {});
   }
 
   // Hover tracking for connect button & tabs (dynamic island specular hover)
@@ -1439,6 +1440,7 @@ async function toggleConnection() {
   if (connectedServerLink && connectedServerLink !== link) {
       const oldItem = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
       if (oldItem) oldItem.classList.remove('connected', 'processing', 'timeout');
+      if (typeof resetTelemetryHistory === 'function') resetTelemetryHistory();
     }
 
     connectedServerLink = link;
@@ -1974,7 +1976,7 @@ async function runLivePing() {
 }
 
 function updateLivePingLabel(latency) {
-  if (!isRunning) {
+  if (!isRunning || !connectedServerLink) {
     consecutivePingFailures = 0;
     return;
   }
@@ -2792,6 +2794,7 @@ async function handleTunToggle() {
   // cleared on every way out below rather than at one site.
   if (isTunSwitching) {
     log(t('log.processing_ui'));
+    if (typeof syncTrayPopupState === 'function') syncTrayPopupState();
     return;
   }
   isTunSwitching = true;
@@ -4875,6 +4878,7 @@ function initSettingsListeners() {
       localStorage.setItem('blur_ip', e.target.checked);
       if (e.target.checked) ipAddress.classList.add('spoiler');
       else ipAddress.classList.remove('spoiler');
+      if (typeof syncTrayPopupState === 'function') syncTrayPopupState();
     });
   }
 
@@ -6808,7 +6812,14 @@ function getActiveServerDisplayName() {
   return '';
 }
 
+function resetTelemetryHistory() {
+  if (!connTelemetryHistory.length) return;
+  connTelemetryHistory = [];
+  refreshTitlebarTelemetryView();
+}
+
 function recordTelemetrySample(ok, ms) {
+  if (!isRunning || !connectedServerLink) return;
   const validMs = ok && Number.isFinite(ms) && ms > 0 ? Math.round(ms) : null;
   connTelemetryHistory.push({
     ok: validMs !== null,
@@ -6819,6 +6830,37 @@ function recordTelemetrySample(ok, ms) {
     connTelemetryHistory.shift();
   }
   refreshTitlebarTelemetryView();
+  syncTrayPopupState();
+}
+
+function syncTrayPopupState() {
+  if (typeof invoke !== 'function') return;
+  const isConnectedOrActive = _lastDashState === 'connected' || _lastDashState === 'timeout';
+  const { latest, avg, jitter } = computeTelemetryMetrics();
+  const titleEl = document.getElementById('dash-title');
+  const subEl = document.getElementById('dash-subtitle');
+  const ipEl = document.getElementById('ip-address');
+  const flagEl = document.getElementById('flag-img');
+  const tunSwitch = document.getElementById('tun-toggle');
+  const blurToggle = document.getElementById('toggle-blur-ip');
+
+  const snapshot = {
+    state: _lastDashState,
+    statusText: titleEl ? titleEl.textContent : '',
+    subtitle: subEl ? subEl.textContent : '',
+    history: isConnectedOrActive ? connTelemetryHistory : [],
+    latestPing: isConnectedOrActive && latest ? latest : null,
+    avg: isConnectedOrActive ? avg : null,
+    jitter: isConnectedOrActive ? jitter : null,
+    ip: ipEl ? ipEl.textContent : '---.---.---.---',
+    flagSrc: (flagEl && flagEl.style.display !== 'none' && flagEl.src) ? flagEl.src : '',
+    ipBlurred: !!(blurToggle && blurToggle.checked),
+    tunEnabled: !!(tunSwitch && tunSwitch.checked),
+    theme: document.documentElement.getAttribute('data-theme') || 'dark',
+    lang: typeof getCurrentLang === 'function' ? getCurrentLang() : 'en'
+  };
+
+  invoke('update_tray_state', { snapshot }).catch(() => {});
 }
 
 function computeTelemetryMetrics() {
@@ -6853,8 +6895,8 @@ function drawTitlebarPingGraph() {
   if (emptyEl) emptyEl.style.display = hasSamples ? 'none' : 'flex';
 
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const cssW = canvas.clientWidth || 268;
-  const cssH = canvas.clientHeight || 72;
+  const cssW = canvas.clientWidth || 244;
+  const cssH = canvas.clientHeight || 44;
   if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
@@ -6896,8 +6938,8 @@ function drawTitlebarPingGraph() {
   const maxScale = Math.max(120, Math.ceil((rawMax * 1.25) / 50) * 50);
   if (peakEl) peakEl.textContent = `0–${maxScale} ms`;
 
-  const padTop = 8;
-  const padBot = 6;
+  const padTop = 5;
+  const padBot = 5;
   const usableH = cssH - padTop - padBot;
   const n = connTelemetryHistory.length;
   const slots = Math.max(12, CONN_GRAPH_MAX);
@@ -7017,7 +7059,8 @@ function refreshTitlebarTelemetryView() {
   const elJitter = document.getElementById('tb-stat-jitter');
   const elAvg = document.getElementById('tb-stat-avg');
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-  const { latest, avg, jitter } = computeTelemetryMetrics();
+  const showMetrics = (_lastDashState === 'connected' || _lastDashState === 'timeout') && connTelemetryHistory.length > 0;
+  const { latest, avg, jitter } = showMetrics ? computeTelemetryMetrics() : { latest: null, avg: null, jitter: null };
 
   if (elPing) {
     if (!latest) {

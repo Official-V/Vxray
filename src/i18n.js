@@ -10,6 +10,7 @@
 // text change, so RTL is a text-level concern here.
 
 const SUPPORTED_LANGUAGES = ['en', 'fa', 'ru', 'zh', 'tr'];
+const RTL_LANGUAGES = new Set(['fa', 'ar', 'he', 'ur']);
 
 let currentLang = 'en';
 
@@ -57,7 +58,7 @@ function getCurrentLang() {
 }
 
 function isRTL(lang) {
-  return (lang || currentLang) === 'fa';
+  return RTL_LANGUAGES.has(lang || currentLang);
 }
 
 // Reading order is a property of the text, not of the box around it: Persian and
@@ -79,9 +80,11 @@ function applyLanguage(lang) {
 
   document.documentElement.lang = lang;
   // WebView2 / Chromium auto-infers direction:rtl from lang="fa", which flips
-  // every flexbox and grid in the page. The layout must stay LTR; individual
-  // text nodes get dir="auto" from setTextDirection() so Persian reads right.
+  // every flexbox and grid in the page. Keep the outer shell LTR and expose
+  // data-rtl="true" so settings, routing, and support plates mirror cleanly for
+  // any RTL language without distorting the sidebar or server list.
   document.documentElement.dir = 'ltr';
+  document.documentElement.dataset.rtl = isRTL(lang) ? 'true' : 'false';
 
   document.querySelectorAll('[data-i18n]').forEach(el => {
     el.textContent = t(el.getAttribute('data-i18n'));

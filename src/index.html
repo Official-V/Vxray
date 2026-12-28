@@ -100,7 +100,29 @@
 
     <!-- Main Content -->
     <main class="main-content">
-      <!-- Floating Status Capsule (Bottom Center) -->
+      <!-- iOS 26 Liquid Glass Optical Refraction Filter (Snell's Law Bevel + RGB Chromatic Dispersion) -->
+      <svg id="vxray-liquid-glass-svg" style="position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;" aria-hidden="true">
+        <defs>
+          <filter id="vxray-liquid-glass" x="0%" y="0%" width="100%" height="100%" filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="0.85" result="softBg" />
+            <feImage id="vxray-lg-disp-img" x="0" y="0" width="380" height="44" preserveAspectRatio="none" result="dispMap" />
+            <!-- Chromatic aberration: R / G / B refract at slightly different indices along the curved rim -->
+            <feDisplacementMap id="vxray-lg-disp-r" in="softBg" in2="dispMap" scale="21" xChannelSelector="R" yChannelSelector="G" result="dispR" />
+            <feColorMatrix in="dispR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanR" />
+            <feDisplacementMap id="vxray-lg-disp-g" in="softBg" in2="dispMap" scale="17" xChannelSelector="R" yChannelSelector="G" result="dispG" />
+            <feColorMatrix in="dispG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanG" />
+            <feDisplacementMap id="vxray-lg-disp-b" in="softBg" in2="dispMap" scale="13" xChannelSelector="R" yChannelSelector="G" result="dispB" />
+            <feColorMatrix in="dispB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="chanB" />
+            <feBlend in="chanR" in2="chanG" mode="screen" result="rgMix" />
+            <feBlend in="rgMix" in2="chanB" mode="screen" result="chromaMix" />
+            <feColorMatrix in="chromaMix" type="saturate" values="1.55" result="saturated" />
+            <feImage id="vxray-lg-spec-img" x="0" y="0" width="380" height="44" preserveAspectRatio="none" result="specRim" />
+            <feBlend in="saturated" in2="specRim" mode="screen" />
+          </filter>
+        </defs>
+      </svg>
+
+      <!-- Floating Status Capsule (Bottom Center — iOS 26 Liquid Glass) -->
       <div class="dock-glass offline" id="lcd-network">
         <div id="dash-icon" style="display:none;"></div>
 
@@ -689,35 +711,22 @@
   </div>
 
   <div class="speedtest-container" id="speedtest-container" data-phase="idle">
-    <!-- Precision 240° Radial Telemetry Dial -->
+    <!-- Minimalist Pure-White Glowing Dial -->
     <div class="st-stage">
       <div class="st-dial-shell">
         <svg class="st-dial-svg" viewBox="0 0 320 270" aria-hidden="true">
           <defs>
-            <linearGradient id="st-arc-grad-dl" x1="0%" y1="100%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#38bdf8" />
-              <stop offset="55%" stop-color="#22d3ee" />
-              <stop offset="100%" stop-color="#4ade80" />
-            </linearGradient>
-            <linearGradient id="st-arc-grad-ul" x1="0%" y1="100%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#60a5fa" />
-              <stop offset="60%" stop-color="#818cf8" />
-              <stop offset="100%" stop-color="#c084fc" />
-            </linearGradient>
-            <linearGradient id="st-arc-grad-idle" x1="0%" y1="100%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#60a5fa" />
-              <stop offset="100%" stop-color="#4ade80" />
+            <linearGradient id="st-arc-grad-white" x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="currentColor" stop-opacity="0.38" />
+              <stop offset="55%" stop-color="currentColor" stop-opacity="0.82" />
+              <stop offset="100%" stop-color="currentColor" stop-opacity="1" />
             </linearGradient>
           </defs>
-          <!-- Outer calibrated ticks (drawn around center 160,152 radius 122 from 150° to 390°) -->
-          <g class="st-dial-ticks" id="st-dial-ticks"></g>
-          <!-- Subtle inner hairline track -->
-          <path class="st-dial-track-inner" d="M 73.4 202 A 100 100 0 1 1 246.6 202" />
-          <!-- Primary 240° track arc (r=112, arc length = 469.14) -->
+          <!-- Clean 240° track arc (r=112, arc length = 469.14) -->
           <path class="st-dial-track" d="M 63.0 208 A 112 112 0 1 1 257.0 208" />
-          <!-- Active illuminated arc -->
+          <!-- Active glowing white arc -->
           <path class="st-dial-progress" id="st-gauge-fill" d="M 63.0 208 A 112 112 0 1 1 257.0 208" stroke-dasharray="469.14" stroke-dashoffset="469.14" />
-          <!-- Glowing comet tip positioned dynamically -->
+          <!-- Soft luminous white orb at the leading edge -->
           <circle class="st-dial-tip" id="st-dial-tip" cx="63.0" cy="208" r="5" opacity="0" />
         </svg>
 

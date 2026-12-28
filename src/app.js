@@ -280,14 +280,19 @@ async function initApp() {
     if (drawer) drawer.classList.add('open');
   }
 
-  // Hover tracking for dock capsule shadow
+  // Hover tracking + iOS 26 Liquid Glass Snell's Law bevel refraction for floating capsule
   const dock = document.getElementById('lcd-network');
   if (dock) {
     dock.addEventListener('mousemove', (e) => {
       const rect = dock.getBoundingClientRect();
-      dock.style.setProperty('--mouse-x', `${(e.clientX - rect.left).toFixed(1)}px`);
-      dock.style.setProperty('--mouse-y', `${(e.clientY - rect.top).toFixed(1)}px`);
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      dock.style.setProperty('--mouse-x', `${mx.toFixed(1)}px`);
+      dock.style.setProperty('--mouse-y', `${my.toFixed(1)}px`);
+      const angle = Math.atan2(my - rect.height / 2, mx - rect.width / 2) * (180 / Math.PI) + 90;
+      dock.style.setProperty('--mouse-angle', `${angle.toFixed(1)}deg`);
     });
+    initLiquidGlassDock(dock);
   }
 
   // Hover tracking for connect button & tabs (dynamic island specular hover)
@@ -2228,8 +2233,8 @@ function createGlowLoaderMarkup() {
   return '<span class="latency-spinner-wrap" aria-hidden="true"><span class="latency-spinner-track"></span><span class="latency-spinner"></span></span>';
 }
 
-// iOS-style SF Symbols antenna.radiowaves.left.and.right icon for group latency test
-const GROUP_PING_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="1.5" fill="currentColor" stroke="none"></circle><line x1="12" y1="11.5" x2="12" y2="21"></line><path d="M8.8 13.2a4.5 4.5 0 0 1 0-6.4"></path><path d="M15.2 6.8a4.5 4.5 0 0 1 0 6.4"></path><path d="M5.6 16.4a9 9 0 0 1 0-12.8"></path><path d="M18.4 3.6a9 9 0 0 1 0 12.8"></path></svg>';
+// iPhone-style 4 ascending cellular signal bars for group latency test
+const GROUP_PING_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="15.5" width="3" height="5.5" rx="1.2"></rect><rect x="8" y="12" width="3" height="9" rx="1.2"></rect><rect x="13" y="8" width="3" height="13" rx="1.2"></rect><rect x="18" y="3.5" width="3" height="17.5" rx="1.2"></rect></svg>';
 // Sleek orbital radar ring with subtle center stop glyph while testing (no flashing red square)
 const GROUP_TESTING_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><circle cx="12" cy="12" r="8.5" stroke-width="1.75" opacity="0.2"></circle><path class="ping-orbit-ring" d="M12 3.5a8.5 8.5 0 0 1 8.1 5.95" stroke-width="2.1"></path><rect class="ping-orbit-core" x="9.5" y="9.5" width="5" height="5" rx="1.2" fill="currentColor" stroke="none"></rect></svg>';
 // Crisp circular refresh icon for one-click subscription update beside latency antenna
@@ -6768,14 +6773,177 @@ window.switchHelpLang = switchHelpLang;
 window.closeHelp = closeHelp;
 
 // -----------------------------------------
-// SPEED TEST MODULE (Precision Telemetry Dial)
+// iOS 26 LIQUID GLASS OPTICS ENGINE
+// Generates an exact Snell's Law curved stadium bevel displacement map and Fresnel
+// specular rim for the floating status capsule (`#lcd-network`), updated live when
+// the capsule resizes so background content refracts & disperses realistically.
+// -----------------------------------------
+let _lgLastW = 0;
+let _lgLastH = 0;
+
+function updateLiquidGlassMaps(dock) {
+  const dispImg = document.getElementById('vxray-lg-disp-img');
+  const specImg = document.getElementById('vxray-lg-spec-img');
+  const dispR = document.getElementById('vxray-lg-disp-r');
+  const dispG = document.getElementById('vxray-lg-disp-g');
+  const dispB = document.getElementById('vxray-lg-disp-b');
+  if (!dock || !dispImg || !specImg) return;
+  if (dock.offsetWidth < 20 || dock.offsetHeight < 20) return;
+
+  const w = Math.max(120, Math.round(dock.offsetWidth));
+  const h = Math.max(36, Math.round(dock.offsetHeight));
+  if (Math.abs(w - _lgLastW) < 2 && Math.abs(h - _lgLastH) < 2) return;
+  _lgLastW = w;
+  _lgLastH = h;
+
+  const r = h * 0.5;
+  const bevel = Math.min(r * 0.68, 15);
+  const ior = 1.52; // Optical crown glass refractive index
+  const glassThickness = 22;
+
+  // Precompute 1D Snell's Law radial displacement along the curved squircle bevel
+  const samples = 128;
+  const dispProfile = new Float32Array(samples + 1);
+  let maxMag = 0.0001;
+  for (let i = 0; i <= samples; i++) {
+    const u = i / samples; // 0 = flat inner edge, 1 = steep outer glass rim
+    const uClamped = Math.min(0.985, u);
+    // Smooth convex squircle dome h(u) = (1 - u^4)^(1/4)
+    const oneMinusU4 = Math.max(0.002, 1 - Math.pow(uClamped, 4));
+    const slope = Math.min(4.2, Math.pow(uClamped, 3) / Math.pow(oneMinusU4, 0.75));
+    const sin1 = slope / Math.sqrt(1 + slope * slope);
+    const sin2 = Math.min(0.99, sin1 / ior);
+    const theta1 = Math.asin(sin1);
+    const theta2 = Math.asin(sin2);
+    const shift = glassThickness * Math.tan(Math.max(0, theta1 - theta2));
+    dispProfile[i] = shift;
+    if (shift > maxMag) maxMag = shift;
+  }
+
+  // Render displacement map + Fresnel specular rim map on offscreen canvases
+  const dispCanvas = document.createElement('canvas');
+  dispCanvas.width = w;
+  dispCanvas.height = h;
+  const dCtx = dispCanvas.getContext('2d');
+  const dData = dCtx.createImageData(w, h);
+  const dp = dData.data;
+
+  const specCanvas = document.createElement('canvas');
+  specCanvas.width = w;
+  specCanvas.height = h;
+  const sCtx = specCanvas.getContext('2d');
+  const sData = sCtx.createImageData(w, h);
+  const sp = sData.data;
+
+  const leftCx = r;
+  const rightCx = w - r;
+  const cy = r;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      // Exact stadium (capsule) signed distance & outward normal
+      const clampedX = x < leftCx ? leftCx : (x > rightCx ? rightCx : x);
+      const vx = x - clampedX;
+      const vy = y - cy;
+      const distFromSpine = Math.hypot(vx, vy);
+      const distFromEdge = r - distFromSpine;
+
+      if (distFromEdge <= 0 || distFromEdge >= bevel || distFromSpine < 0.001) {
+        dp[idx] = 128;
+        dp[idx + 1] = 128;
+        dp[idx + 2] = 128;
+        dp[idx + 3] = 255;
+        sp[idx] = 0;
+        sp[idx + 1] = 0;
+        sp[idx + 2] = 0;
+        sp[idx + 3] = 0;
+        continue;
+      }
+
+      const nx = vx / distFromSpine;
+      const ny = vy / distFromSpine;
+      const u = 1 - distFromEdge / bevel;
+      const profIdx = Math.min(samples, Math.max(0, Math.round(u * samples)));
+      const normDisp = dispProfile[profIdx] / maxMag;
+
+      // Inward optical refraction vector encoded into R/G channels around neutral 128
+      const dx = -nx * normDisp;
+      const dy = -ny * normDisp;
+      dp[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
+      dp[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
+      dp[idx + 2] = 128;
+      dp[idx + 3] = 255;
+
+      // Subtle curved Fresnel specular + prismatic glass edge reflection
+      const rimFactor = Math.pow(u, 2.4);
+      // Key light from top-left (-0.35, -0.94) + soft counter-bounce from bottom-right
+      const topHighlight = Math.max(0, -(nx * 0.32 + ny * 0.94));
+      const botBounce = Math.max(0, nx * 0.25 + ny * 0.96) * 0.45;
+      const spec = rimFactor * (topHighlight * 0.55 + botBounce * 0.35);
+
+      // Gentle optical prism tint around the curved edge (cool cyan/lavender on one curve, warm pearl on the opposite)
+      const prismAngle = Math.atan2(ny, nx);
+      const rBoost = 0.88 + 0.16 * Math.cos(prismAngle - 0.8);
+      const gBoost = 0.90 + 0.14 * Math.cos(prismAngle + 1.3);
+      const bBoost = 0.96 + 0.16 * Math.cos(prismAngle + 3.2);
+
+      sp[idx] = Math.min(255, Math.round(255 * rBoost * spec));
+      sp[idx + 1] = Math.min(255, Math.round(255 * gBoost * spec));
+      sp[idx + 2] = Math.min(255, Math.round(255 * bBoost * spec));
+      sp[idx + 3] = Math.min(255, Math.round(210 * spec));
+    }
+  }
+
+  dCtx.putImageData(dData, 0, 0);
+  sCtx.putImageData(sData, 0, 0);
+
+  const dispUrl = dispCanvas.toDataURL('image/png');
+  const specUrl = specCanvas.toDataURL('image/png');
+
+  dispImg.setAttribute('width', String(w));
+  dispImg.setAttribute('height', String(h));
+  dispImg.setAttribute('href', dispUrl);
+  dispImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', dispUrl);
+
+  specImg.setAttribute('width', String(w));
+  specImg.setAttribute('height', String(h));
+  specImg.setAttribute('href', specUrl);
+  specImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', specUrl);
+
+  const baseScale = Math.min(22, Math.max(14, Math.round(maxMag * 1.05)));
+  const rScale = Math.round(baseScale * 1.24);
+  const bScale = Math.round(baseScale * 0.76);
+  if (dispR) dispR.setAttribute('scale', String(rScale));
+  if (dispG) dispG.setAttribute('scale', String(baseScale + 0.05));
+  if (dispB) dispB.setAttribute('scale', String(bScale));
+
+  dock.classList.add('lg-ready');
+  // Nudge the SVG filter once the PNG data URLs finish decoding in WebView2
+  setTimeout(() => {
+    if (dispG) dispG.setAttribute('scale', String(baseScale));
+  }, 60);
+}
+
+function initLiquidGlassDock(dock) {
+  if (!dock) return;
+  const scheduleUpdate = () => requestAnimationFrame(() => updateLiquidGlassMaps(dock));
+  scheduleUpdate();
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(scheduleUpdate);
+    ro.observe(dock);
+  }
+  window.addEventListener('resize', scheduleUpdate);
+}
+
+// -----------------------------------------
+// SPEED TEST MODULE (Minimalist Luminous White)
 // -----------------------------------------
 
 let stActive = false;
 let stAbortController = null;
 let stUiGeneration = 0;
 let stPhase = 'idle'; // 'idle' | 'ping' | 'download' | 'upload' | 'done'
-let stDialInitialized = false;
 let stSparkSamples = [];
 
 const ST_ARC_LEN = 469.14; // 240° arc of radius 112
@@ -6797,46 +6965,7 @@ function mbpsToDialRatio(mbps) {
 }
 
 function initSpeedTestDial() {
-  if (stDialInitialized) return;
-  const ticksGroup = document.getElementById('st-dial-ticks');
-  if (!ticksGroup) return;
-  stDialInitialized = true;
-
-  const ns = 'http://www.w3.org/2000/svg';
-  const cx = 160;
-  const cy = 152;
-  const startDeg = 150;
-  const sweepDeg = 240;
-  const totalMinor = 36;
-
-  for (let i = 0; i <= totalMinor; i++) {
-    const ratio = i / totalMinor;
-    const isMajor = i % 6 === 0;
-    const deg = startDeg + sweepDeg * ratio;
-    const rad = (deg * Math.PI) / 180;
-    const r1 = isMajor ? 123 : 124.5;
-    const r2 = isMajor ? 131 : 128.5;
-
-    const line = document.createElementNS(ns, 'line');
-    line.setAttribute('x1', (cx + r1 * Math.cos(rad)).toFixed(2));
-    line.setAttribute('y1', (cy + r1 * Math.sin(rad)).toFixed(2));
-    line.setAttribute('x2', (cx + r2 * Math.cos(rad)).toFixed(2));
-    line.setAttribute('y2', (cy + r2 * Math.sin(rad)).toFixed(2));
-    line.setAttribute('stroke-width', isMajor ? '1.6' : '1');
-    if (isMajor) line.setAttribute('class', 'major');
-    ticksGroup.appendChild(line);
-
-    if (isMajor) {
-      const stopIdx = i / 6;
-      const labelVal = ST_SCALE_STOPS[stopIdx];
-      const rText = 144;
-      const text = document.createElementNS(ns, 'text');
-      text.setAttribute('x', (cx + rText * Math.cos(rad)).toFixed(2));
-      text.setAttribute('y', (cy + rText * Math.sin(rad)).toFixed(2));
-      text.textContent = labelVal === 500 ? '500+' : String(labelVal);
-      ticksGroup.appendChild(text);
-    }
-  }
+  // Minimalist dial has no outer tick lines; nothing extra to inject.
 }
 
 function refreshSpeedTestRouteUi() {
@@ -6899,12 +7028,13 @@ function drawSpeedSparkline() {
   if (stSparkSamples.length < 2) return;
 
   const maxVal = Math.max(10, ...stSparkSamples) * 1.15;
-  const isUpload = stPhase === 'upload';
-  const strokeColor = isUpload ? '#a78bfa' : '#22d3ee';
-  const fillTop = isUpload ? 'rgba(167, 139, 250, 0.28)' : 'rgba(34, 211, 238, 0.28)';
-  const fillBot = isUpload ? 'rgba(167, 139, 250, 0.0)' : 'rgba(34, 211, 238, 0.0)';
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const strokeColor = isLight ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)';
+  const fillTop = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.24)';
+  const fillBot = isLight ? 'rgba(15, 23, 42, 0.0)' : 'rgba(255, 255, 255, 0.0)';
 
   const stepX = w / Math.max(1, stSparkSamples.length - 1);
+  ctx.save();
   ctx.beginPath();
   stSparkSamples.forEach((val, idx) => {
     const x = idx * stepX;
@@ -6913,13 +7043,17 @@ function drawSpeedSparkline() {
     else ctx.lineTo(x, y);
   });
 
+  if (!isLight) {
+    ctx.shadowColor = 'rgba(255, 255, 255, 0.65)';
+    ctx.shadowBlur = 7;
+  }
   ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 1.8;
+  ctx.lineWidth = 1.7;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   ctx.stroke();
 
-  // Soft translucent area under curve
+  ctx.shadowBlur = 0;
   ctx.lineTo(w, h);
   ctx.lineTo(0, h);
   ctx.closePath();
@@ -6928,6 +7062,7 @@ function drawSpeedSparkline() {
   grad.addColorStop(1, fillBot);
   ctx.fillStyle = grad;
   ctx.fill();
+  ctx.restore();
 }
 
 function setGauge(mbps, pushSample = false) {

@@ -100,24 +100,23 @@
 
     <!-- Main Content -->
     <main class="main-content">
-      <!-- iOS 26 Liquid Glass Optical Refraction Filter (Snell's Law Bevel + RGB Chromatic Dispersion) -->
+      <!-- iOS 26 Liquid Glass Optical Refraction Filter (Convex Bevel Lens + Real RGB Chromatic Dispersion) -->
       <svg id="vxray-liquid-glass-svg" style="position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;" aria-hidden="true">
         <defs>
           <filter id="vxray-liquid-glass" x="0%" y="0%" width="100%" height="100%" filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="0.85" result="softBg" />
+            <feGaussianBlur in="SourceGraphic" stdDeviation="2.1" edgeMode="duplicate" result="softBg" />
             <feImage id="vxray-lg-disp-img" x="0" y="0" width="380" height="44" preserveAspectRatio="none" result="dispMap" />
-            <!-- Chromatic aberration: R / G / B refract at slightly different indices along the curved rim -->
-            <feDisplacementMap id="vxray-lg-disp-r" in="softBg" in2="dispMap" scale="21" xChannelSelector="R" yChannelSelector="G" result="dispR" />
+            <!-- True optical chromatic dispersion: R / G / B bend at distinct refractive indices along the curved glass rim -->
+            <feDisplacementMap id="vxray-lg-disp-r" in="softBg" in2="dispMap" scale="58" xChannelSelector="R" yChannelSelector="G" result="dispR" />
             <feColorMatrix in="dispR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanR" />
-            <feDisplacementMap id="vxray-lg-disp-g" in="softBg" in2="dispMap" scale="17" xChannelSelector="R" yChannelSelector="G" result="dispG" />
+            <feDisplacementMap id="vxray-lg-disp-g" in="softBg" in2="dispMap" scale="52" xChannelSelector="R" yChannelSelector="G" result="dispG" />
             <feColorMatrix in="dispG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanG" />
-            <feDisplacementMap id="vxray-lg-disp-b" in="softBg" in2="dispMap" scale="13" xChannelSelector="R" yChannelSelector="G" result="dispB" />
+            <feDisplacementMap id="vxray-lg-disp-b" in="softBg" in2="dispMap" scale="46" xChannelSelector="R" yChannelSelector="G" result="dispB" />
             <feColorMatrix in="dispB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="chanB" />
             <feBlend in="chanR" in2="chanG" mode="screen" result="rgMix" />
             <feBlend in="rgMix" in2="chanB" mode="screen" result="chromaMix" />
-            <feColorMatrix in="chromaMix" type="saturate" values="1.55" result="saturated" />
             <feImage id="vxray-lg-spec-img" x="0" y="0" width="380" height="44" preserveAspectRatio="none" result="specRim" />
-            <feBlend in="saturated" in2="specRim" mode="screen" />
+            <feBlend in="chromaMix" in2="specRim" mode="screen" />
           </filter>
         </defs>
       </svg>

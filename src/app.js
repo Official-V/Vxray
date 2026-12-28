@@ -280,17 +280,13 @@ async function initApp() {
     if (drawer) drawer.classList.add('open');
   }
 
-  // Hover tracking + iOS 26 Liquid Glass Snell's Law bevel refraction for floating capsule
+  // Hover tracking + iOS 26 Liquid Glass convex bevel optics for floating capsule
   const dock = document.getElementById('lcd-network');
   if (dock) {
     dock.addEventListener('mousemove', (e) => {
       const rect = dock.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
-      dock.style.setProperty('--mouse-x', `${mx.toFixed(1)}px`);
-      dock.style.setProperty('--mouse-y', `${my.toFixed(1)}px`);
-      const angle = Math.atan2(my - rect.height / 2, mx - rect.width / 2) * (180 / Math.PI) + 90;
-      dock.style.setProperty('--mouse-angle', `${angle.toFixed(1)}deg`);
+      dock.style.setProperty('--mouse-x', `${(e.clientX - rect.left).toFixed(1)}px`);
+      dock.style.setProperty('--mouse-y', `${(e.clientY - rect.top).toFixed(1)}px`);
     });
     initLiquidGlassDock(dock);
   }
@@ -6773,15 +6769,16 @@ window.switchHelpLang = switchHelpLang;
 window.closeHelp = closeHelp;
 
 // -----------------------------------------
-// iOS 26 LIQUID GLASS OPTICS ENGINE
-// Generates an exact Snell's Law curved stadium bevel displacement map and Fresnel
-// specular rim for the floating status capsule (`#lcd-network`), updated live when
-// the capsule resizes so background content refracts & disperses realistically.
+// iOS 26 LIQUID GLASS OPTICS ENGINE (UIGlassEffect Match)
+// Generates a smooth convex stadium bevel refraction map and pure-white directional
+// Fresnel specular rim for the floating status capsule (`#lcd-network`), updated live
+// on resize and theme switch so background elements bend and disperse realistically.
 // -----------------------------------------
 let _lgLastW = 0;
 let _lgLastH = 0;
+let _lgLastLight = null;
 
-function updateLiquidGlassMaps(dock) {
+function updateLiquidGlassMaps(dock, force = false) {
   const dispImg = document.getElementById('vxray-lg-disp-img');
   const specImg = document.getElementById('vxray-lg-spec-img');
   const dispR = document.getElementById('vxray-lg-disp-r');
@@ -6792,35 +6789,15 @@ function updateLiquidGlassMaps(dock) {
 
   const w = Math.max(120, Math.round(dock.offsetWidth));
   const h = Math.max(36, Math.round(dock.offsetHeight));
-  if (Math.abs(w - _lgLastW) < 2 && Math.abs(h - _lgLastH) < 2) return;
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  if (!force && Math.abs(w - _lgLastW) < 2 && Math.abs(h - _lgLastH) < 2 && isLight === _lgLastLight) return;
   _lgLastW = w;
   _lgLastH = h;
+  _lgLastLight = isLight;
 
   const r = h * 0.5;
-  const bevel = Math.min(r * 0.68, 15);
-  const ior = 1.52; // Optical crown glass refractive index
-  const glassThickness = 22;
+  const bevel = Math.min(15, r * 0.85);
 
-  // Precompute 1D Snell's Law radial displacement along the curved squircle bevel
-  const samples = 128;
-  const dispProfile = new Float32Array(samples + 1);
-  let maxMag = 0.0001;
-  for (let i = 0; i <= samples; i++) {
-    const u = i / samples; // 0 = flat inner edge, 1 = steep outer glass rim
-    const uClamped = Math.min(0.985, u);
-    // Smooth convex squircle dome h(u) = (1 - u^4)^(1/4)
-    const oneMinusU4 = Math.max(0.002, 1 - Math.pow(uClamped, 4));
-    const slope = Math.min(4.2, Math.pow(uClamped, 3) / Math.pow(oneMinusU4, 0.75));
-    const sin1 = slope / Math.sqrt(1 + slope * slope);
-    const sin2 = Math.min(0.99, sin1 / ior);
-    const theta1 = Math.asin(sin1);
-    const theta2 = Math.asin(sin2);
-    const shift = glassThickness * Math.tan(Math.max(0, theta1 - theta2));
-    dispProfile[i] = shift;
-    if (shift > maxMag) maxMag = shift;
-  }
-
-  // Render displacement map + Fresnel specular rim map on offscreen canvases
   const dispCanvas = document.createElement('canvas');
   dispCanvas.width = w;
   dispCanvas.height = h;
@@ -6835,17 +6812,20 @@ function updateLiquidGlassMaps(dock) {
   const sData = sCtx.createImageData(w, h);
   const sp = sData.data;
 
-  const leftCx = r;
-  const rightCx = w - r;
-  const cy = r;
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const innerHalfW = Math.max(0, halfW - r);
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = (y * w + x) * 4;
+      const px = (x + 0.5) - halfW;
+      const py = (y + 0.5) - halfH;
+
       // Exact stadium (capsule) signed distance & outward normal
-      const clampedX = x < leftCx ? leftCx : (x > rightCx ? rightCx : x);
-      const vx = x - clampedX;
-      const vy = y - cy;
+      const clampedX = Math.max(-innerHalfW, Math.min(innerHalfW, px));
+      const vx = px - clampedX;
+      const vy = py;
       const distFromSpine = Math.hypot(vx, vy);
       const distFromEdge = r - distFromSpine;
 
@@ -6863,35 +6843,28 @@ function updateLiquidGlassMaps(dock) {
 
       const nx = vx / distFromSpine;
       const ny = vy / distFromSpine;
+      // Smooth continuous convex glass bevel profile (0 at flat center -> 1 at steep outer lip)
       const u = 1 - distFromEdge / bevel;
-      const profIdx = Math.min(samples, Math.max(0, Math.round(u * samples)));
-      const normDisp = dispProfile[profIdx] / maxMag;
+      const mag = Math.pow(Math.sin(u * Math.PI * 0.5), 1.45);
 
-      // Inward optical refraction vector encoded into R/G channels around neutral 128
-      const dx = -nx * normDisp;
-      const dy = -ny * normDisp;
+      // Inward optical refraction vector encoded around neutral 128
+      const dx = -nx * mag;
+      const dy = -ny * mag;
       dp[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
       dp[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
       dp[idx + 2] = 128;
       dp[idx + 3] = 255;
 
-      // Subtle curved Fresnel specular + prismatic glass edge reflection
-      const rimFactor = Math.pow(u, 2.4);
-      // Key light from top-left (-0.35, -0.94) + soft counter-bounce from bottom-right
-      const topHighlight = Math.max(0, -(nx * 0.32 + ny * 0.94));
-      const botBounce = Math.max(0, nx * 0.25 + ny * 0.96) * 0.45;
-      const spec = rimFactor * (topHighlight * 0.55 + botBounce * 0.35);
-
-      // Gentle optical prism tint around the curved edge (cool cyan/lavender on one curve, warm pearl on the opposite)
-      const prismAngle = Math.atan2(ny, nx);
-      const rBoost = 0.88 + 0.16 * Math.cos(prismAngle - 0.8);
-      const gBoost = 0.90 + 0.14 * Math.cos(prismAngle + 1.3);
-      const bBoost = 0.96 + 0.16 * Math.cos(prismAngle + 3.2);
-
-      sp[idx] = Math.min(255, Math.round(255 * rBoost * spec));
-      sp[idx + 1] = Math.min(255, Math.round(255 * gBoost * spec));
-      sp[idx + 2] = Math.min(255, Math.round(255 * bBoost * spec));
-      sp[idx + 3] = Math.min(255, Math.round(210 * spec));
+      // Pure white physical Fresnel specular rim (top-left key light + bottom-right bounce, zero painted color)
+      const rim = Math.pow(u, 2.6);
+      const topLeft = Math.max(0, -(nx * 0.55 + ny * 0.835));
+      const botRight = Math.max(0, nx * 0.45 + ny * 0.893) * 0.46;
+      const spec = rim * (topLeft * 0.62 + botRight * 0.36) * (isLight ? 0.45 : 0.7);
+      const v = Math.min(255, Math.round(255 * spec));
+      sp[idx] = v;
+      sp[idx + 1] = v;
+      sp[idx + 2] = v;
+      sp[idx + 3] = Math.min(255, Math.round(215 * spec));
     }
   }
 
@@ -6911,12 +6884,11 @@ function updateLiquidGlassMaps(dock) {
   specImg.setAttribute('href', specUrl);
   specImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', specUrl);
 
-  const baseScale = Math.min(22, Math.max(14, Math.round(maxMag * 1.05)));
-  const rScale = Math.round(baseScale * 1.24);
-  const bScale = Math.round(baseScale * 0.76);
-  if (dispR) dispR.setAttribute('scale', String(rScale));
+  // Real optical chromatic dispersion across the curved glass edge (tight ±3px RGB split)
+  const baseScale = 52;
+  if (dispR) dispR.setAttribute('scale', '58');
   if (dispG) dispG.setAttribute('scale', String(baseScale + 0.05));
-  if (dispB) dispB.setAttribute('scale', String(bScale));
+  if (dispB) dispB.setAttribute('scale', '46');
 
   dock.classList.add('lg-ready');
   // Nudge the SVG filter once the PNG data URLs finish decoding in WebView2
@@ -6927,13 +6899,17 @@ function updateLiquidGlassMaps(dock) {
 
 function initLiquidGlassDock(dock) {
   if (!dock) return;
-  const scheduleUpdate = () => requestAnimationFrame(() => updateLiquidGlassMaps(dock));
-  scheduleUpdate();
+  const scheduleUpdate = (force = false) => requestAnimationFrame(() => updateLiquidGlassMaps(dock, force));
+  scheduleUpdate(true);
   if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(scheduleUpdate);
+    const ro = new ResizeObserver(() => scheduleUpdate(false));
     ro.observe(dock);
   }
-  window.addEventListener('resize', scheduleUpdate);
+  if (typeof MutationObserver !== 'undefined') {
+    const mo = new MutationObserver(() => scheduleUpdate(true));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }
+  window.addEventListener('resize', () => scheduleUpdate(false));
 }
 
 // -----------------------------------------

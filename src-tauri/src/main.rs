@@ -12,10 +12,41 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub static HANDING_OFF_TO_ELEVATED: AtomicBool = AtomicBool::new(false);
 static JOB_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static LAST_TRAY_OPEN_MS: AtomicU64 = AtomicU64::new(0);
+static TRAY_WATCHER_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScreenRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl ScreenRect {
+    fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+
+    fn contains_padded(&self, x: i32, y: i32, pad: i32) -> bool {
+        x >= self.left - pad
+            && x <= self.right + pad
+            && y >= self.top - pad
+            && y <= self.bottom + pad
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TrayAnchorContext {
+    click_x: i32,
+    click_y: i32,
+    icon_rect: Option<ScreenRect>,
+    overflow_rect: Option<ScreenRect>,
+}
 
 pub struct TrayTelemetryState {
     pub snapshot: Mutex<serde_json::Value>,
-    pub last_click: Mutex<Option<(i32, i32)>>,
+    pub(crate) last_anchor: Mutex<Option<TrayAnchorContext>>,
+    pub logical_height: Mutex<f64>,
 }
 
 use tauri::{
@@ -33,33 +64,80 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Clamps the tray popup top-left coordinates (in physical screen pixels) so it
-/// opens right above the taskbar centered over the click point and stays wholly
-/// inside the active monitor's work area.
-fn clamp_tray_popup_position(
+/// Computes exact non-overlapping top-left coordinates (physical screen pixels) for
+/// the tray popup window:
+/// - If the user right-clicked inside the Windows hidden-icons overflow tray (`^`),
+///   place the popup cleanly to the LEFT of the overflow box (or ABOVE it if there is
+///   not enough horizontal room) so EVERY tray icon in the overflow box and taskbar
+///   remains 100% uncovered.
+/// - If the user right-clicked an icon pinned directly on the taskbar, place the popup
+///   strictly ABOVE (or BELOW for a top taskbar) the taskbar centered over the icon.
+fn compute_tray_popup_position(
     click_x: i32,
     click_y: i32,
+    icon_rect: Option<ScreenRect>,
+    overflow_rect: Option<ScreenRect>,
+    taskbar_rect: Option<ScreenRect>,
     popup_w: i32,
     popup_h: i32,
-    work_left: i32,
-    work_top: i32,
-    work_right: i32,
-    work_bottom: i32,
+    work: ScreenRect,
     margin: i32,
 ) -> (i32, i32) {
-    let min_x = work_left + margin;
-    let max_x = (work_right - popup_w - margin).max(min_x);
-    let x = (click_x - popup_w / 2).clamp(min_x, max_x);
+    let min_x = work.left + margin;
+    let max_x = (work.right - popup_w - margin).max(min_x);
+    let min_y = work.top + margin;
+    let max_y = (work.bottom - popup_h - margin).max(min_y);
 
-    let min_y = work_top + margin;
-    let max_y = (work_bottom - popup_h - margin).max(min_y);
-    let work_mid_y = work_top + (work_bottom - work_top) / 2;
+    // Case 1: Clicked inside the visible System Tray Overflow flyout (`^`)
+    if let Some(ov) = overflow_rect {
+        if ov.contains_padded(click_x, click_y, 24) {
+            // Prefer sitting cleanly to the LEFT of the overflow flyout (bottom-aligned)
+            // so the popup never covers any other tray icons in the overflow grid or taskbar.
+            let left_x = ov.left - popup_w - margin;
+            if left_x >= min_x {
+                let y = (ov.bottom - popup_h).clamp(min_y, max_y);
+                return (left_x, y);
+            }
+            // Fallback (e.g. left-docked taskbar): try to the RIGHT of the overflow flyout
+            let right_x = ov.right + margin;
+            if right_x + popup_w <= work.right - margin {
+                let y = (ov.bottom - popup_h).clamp(min_y, max_y);
+                return (right_x, y);
+            }
+            // Fallback: cleanly ABOVE the overflow flyout
+            let above_y = ov.top - popup_h - margin;
+            let anchor_x = ((ov.left + ov.right) / 2 - popup_w / 2).clamp(min_x, max_x);
+            if above_y >= min_y {
+                return (anchor_x, above_y);
+            }
+            // Last resort (top taskbar): cleanly BELOW the overflow flyout
+            let below_y = (ov.bottom + margin).clamp(min_y, max_y);
+            return (anchor_x, below_y);
+        }
+    }
+
+    // Case 2: Clicked directly on a taskbar-pinned tray icon
+    let anchor_cx = icon_rect
+        .filter(|r| r.right > r.left)
+        .map(|r| (r.left + r.right) / 2)
+        .unwrap_or(click_x);
+    let x = (anchor_cx - popup_w / 2).clamp(min_x, max_x);
+
+    let work_mid_y = work.top + (work.bottom - work.top) / 2;
     let desired_y = if click_y >= work_mid_y {
-        // Bottom taskbar (standard Windows): sit cleanly above the work area bottom edge
-        work_bottom - popup_h - margin
+        // Bottom taskbar: stay strictly above BOTH the work-area bottom and Shell_TrayWnd top
+        let ceiling = taskbar_rect
+            .filter(|tb| tb.top >= work_mid_y)
+            .map(|tb| work.bottom.min(tb.top))
+            .unwrap_or(work.bottom);
+        ceiling - popup_h - margin
     } else {
-        // Top taskbar: drop cleanly below the top edge
-        work_top + margin
+        // Top taskbar: stay strictly below BOTH the work-area top and Shell_TrayWnd bottom
+        let floor = taskbar_rect
+            .filter(|tb| tb.bottom <= work_mid_y)
+            .map(|tb| work.top.max(tb.bottom))
+            .unwrap_or(work.top);
+        floor + margin
     };
     let y = desired_y.clamp(min_y, max_y);
     (x, y)
@@ -113,7 +191,7 @@ fn quit_app_cleanly(app: &tauri::AppHandle) {
 }
 
 #[cfg(windows)]
-fn get_monitor_work_area(px: i32, py: i32) -> Option<(i32, i32, i32, i32)> {
+fn get_monitor_work_area(px: i32, py: i32) -> Option<ScreenRect> {
     unsafe {
         use windows_sys::Win32::Foundation::POINT;
         use windows_sys::Win32::Graphics::Gdi::{
@@ -129,52 +207,243 @@ fn get_monitor_work_area(px: i32, py: i32) -> Option<(i32, i32, i32, i32)> {
         if GetMonitorInfoW(hmon, &mut mi) == 0 {
             return None;
         }
-        Some((
-            mi.rcWork.left,
-            mi.rcWork.top,
-            mi.rcWork.right,
-            mi.rcWork.bottom,
-        ))
+        Some(ScreenRect {
+            left: mi.rcWork.left,
+            top: mi.rcWork.top,
+            right: mi.rcWork.right,
+            bottom: mi.rcWork.bottom,
+        })
     }
 }
 
 #[cfg(windows)]
-fn position_and_toggle_tray_popup(app: &tauri::AppHandle, click_x: f64, click_y: f64) {
+fn find_visible_window_rect(class_name: &str) -> Option<ScreenRect> {
+    use std::os::windows::ffi::OsStrExt;
+    unsafe {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetWindowRect, IsWindowVisible,
+        };
+        let wide: Vec<u16> = std::ffi::OsStr::new(class_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let hwnd = FindWindowW(wide.as_ptr(), std::ptr::null());
+        if hwnd == 0 || IsWindowVisible(hwnd) == 0 {
+            return None;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return None;
+        }
+        if r.right <= r.left || r.bottom <= r.top {
+            return None;
+        }
+        Some(ScreenRect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn get_overflow_flyout_rect() -> Option<ScreenRect> {
+    // Windows 11 XAML Island overflow flyout, falling back to Windows 10 class name
+    find_visible_window_rect("TopLevelWindowForOverflowXamlIsland")
+        .or_else(|| find_visible_window_rect("NotifyIconOverflowWindow"))
+}
+
+#[cfg(windows)]
+fn get_taskbar_rect() -> Option<ScreenRect> {
+    find_visible_window_rect("Shell_TrayWnd")
+}
+
+#[cfg(windows)]
+fn place_tray_window_noactivate(
+    tray_win: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    show: bool,
+) {
+    if let Ok(hwnd) = tray_win.hwnd() {
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+            };
+            let flags = if show {
+                SWP_NOACTIVATE | SWP_SHOWWINDOW
+            } else {
+                SWP_NOACTIVATE
+            };
+            SetWindowPos(hwnd.0 as isize, HWND_TOPMOST, x, y, w, h, flags);
+        }
+    } else {
+        let _ = tray_win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+            w.max(1) as u32,
+            h.max(1) as u32,
+        )));
+        let _ = tray_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+        if show {
+            let _ = tray_win.show();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn start_tray_outside_click_watcher(app: tauri::AppHandle, icon_rect: Option<ScreenRect>) {
+    let gen = TRAY_WATCHER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+
+        // Brief grace period so the triggering right-click release does not immediately dismiss
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        loop {
+            if TRAY_WATCHER_GEN.load(Ordering::SeqCst) != gen {
+                break;
+            }
+            let Some(tray_win) = app.get_webview_window("tray-popup") else {
+                break;
+            };
+            if !tray_win.is_visible().unwrap_or(false) {
+                break;
+            }
+
+            let esc_down = unsafe { (GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8000) != 0 };
+            if esc_down {
+                let _ = tray_win.hide();
+                break;
+            }
+
+            let mouse_down = unsafe {
+                ((GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0)
+                    || ((GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000) != 0)
+                    || ((GetAsyncKeyState(VK_MBUTTON as i32) as u16 & 0x8000) != 0)
+            };
+
+            if mouse_down {
+                let mut pt = POINT { x: 0, y: 0 };
+                let got_cursor = unsafe { GetCursorPos(&mut pt) != 0 };
+                if got_cursor {
+                    let mut inside_popup = false;
+                    if let Ok(hwnd) = tray_win.hwnd() {
+                        let mut r: RECT = unsafe { std::mem::zeroed() };
+                        if unsafe { GetWindowRect(hwnd.0 as isize, &mut r) } != 0 {
+                            let sr = ScreenRect {
+                                left: r.left,
+                                top: r.top,
+                                right: r.right,
+                                bottom: r.bottom,
+                            };
+                            inside_popup = sr.contains(pt.x, pt.y);
+                        }
+                    }
+                    let on_own_icon = icon_rect
+                        .map(|ir| ir.contains_padded(pt.x, pt.y, 4))
+                        .unwrap_or(false);
+                    if !inside_popup && !on_own_icon {
+                        let _ = tray_win.hide();
+                        break;
+                    }
+                }
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+    });
+}
+
+#[cfg(windows)]
+fn position_and_toggle_tray_popup(
+    app: &tauri::AppHandle,
+    click_x: f64,
+    click_y: f64,
+    tray_rect: tauri::Rect,
+) {
     let Some(tray_win) = app.get_webview_window("tray-popup") else {
         return;
     };
 
     if tray_win.is_visible().unwrap_or(false) {
+        TRAY_WATCHER_GEN.fetch_add(1, Ordering::SeqCst);
         let _ = tray_win.hide();
         return;
     }
 
     let scale = tray_win.scale_factor().unwrap_or(1.0);
-    let size = tray_win
-        .outer_size()
-        .unwrap_or_else(|_| tauri::PhysicalSize::new((288.0 * scale) as u32, (304.0 * scale) as u32));
-    let popup_w = size.width as i32;
-    let popup_h = size.height as i32;
+    let logical_h = {
+        let tray_state = app.state::<TrayTelemetryState>();
+        tray_state
+            .logical_height
+            .lock()
+            .map(|h| *h)
+            .unwrap_or(304.0)
+    };
+    let popup_w = (288.0 * scale).round() as i32;
+    let popup_h = (logical_h * scale).round() as i32;
+
     let cx = click_x.round() as i32;
     let cy = click_y.round() as i32;
     let margin = (8.0 * scale).round() as i32;
 
+    let icon_pos = tray_rect.position.to_physical::<i32>(scale);
+    let icon_sz = tray_rect.size.to_physical::<i32>(scale);
+    let icon_rect = if icon_sz.width > 0 && icon_sz.height > 0 {
+        Some(ScreenRect {
+            left: icon_pos.x,
+            top: icon_pos.y,
+            right: icon_pos.x + icon_sz.width,
+            bottom: icon_pos.y + icon_sz.height,
+        })
+    } else {
+        None
+    };
+
+    let overflow_rect = get_overflow_flyout_rect();
+    let taskbar_rect = get_taskbar_rect();
+
     {
         let tray_state = app.state::<TrayTelemetryState>();
-        if let Ok(mut guard) = tray_state.last_click.lock() {
-            *guard = Some((cx, cy));
+        if let Ok(mut guard) = tray_state.last_anchor.lock() {
+            *guard = Some(TrayAnchorContext {
+                click_x: cx,
+                click_y: cy,
+                icon_rect,
+                overflow_rect,
+            });
         };
     }
 
-    if let Some((wl, wt, wr, wb)) = get_monitor_work_area(cx, cy) {
-        let (x, y) = clamp_tray_popup_position(cx, cy, popup_w, popup_h, wl, wt, wr, wb, margin);
-        let _ = tray_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    if let Some(work) = get_monitor_work_area(cx, cy) {
+        let (x, y) = compute_tray_popup_position(
+            cx,
+            cy,
+            icon_rect,
+            overflow_rect,
+            taskbar_rect,
+            popup_w,
+            popup_h,
+            work,
+            margin,
+        );
+        // Show WITHOUT stealing foreground activation so Windows 11's system tray overflow
+        // flyout stays open and visible while our card sits cleanly beside/above it.
+        place_tray_window_noactivate(&tray_win, x, y, popup_w, popup_h, true);
+    } else {
+        let _ = tray_win.show();
     }
 
     LAST_TRAY_OPEN_MS.store(now_epoch_ms(), Ordering::SeqCst);
-    let _ = tray_win.show();
-    let _ = tray_win.set_focus();
     let _ = app.emit_to("tray-popup", "tray-popup-shown", ());
+    start_tray_outside_click_watcher(app.clone(), icon_rect);
 }
 
 #[tauri::command]
@@ -207,35 +476,52 @@ fn tray_action(
     if let Some(h_str) = action.strip_prefix("resize:") {
         if let Ok(logical_h) = h_str.parse::<f64>() {
             let clamped_h = logical_h.clamp(170.0, 420.0);
+            if let Ok(mut h_guard) = state.logical_height.lock() {
+                *h_guard = clamped_h;
+            }
             if let Some(tray_win) = app.get_webview_window("tray-popup") {
-                let _ = tray_win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(288.0, clamped_h)));
                 #[cfg(windows)]
                 {
-                    let last_click = state.last_click.lock().ok().and_then(|g| *g);
-                    if let Some((cx, cy)) = last_click {
+                    let anchor = state.last_anchor.lock().ok().and_then(|g| *g);
+                    if let Some(ctx) = anchor {
                         let scale = tray_win.scale_factor().unwrap_or(1.0);
                         let popup_w = (288.0 * scale).round() as i32;
                         let popup_h = (clamped_h * scale).round() as i32;
                         let margin = (8.0 * scale).round() as i32;
-                        if let Some((wl, wt, wr, wb)) = get_monitor_work_area(cx, cy) {
-                            let (x, y) = clamp_tray_popup_position(
-                                cx, cy, popup_w, popup_h, wl, wt, wr, wb, margin,
+                        if let Some(work) = get_monitor_work_area(ctx.click_x, ctx.click_y) {
+                            let (x, y) = compute_tray_popup_position(
+                                ctx.click_x,
+                                ctx.click_y,
+                                ctx.icon_rect,
+                                ctx.overflow_rect,
+                                get_taskbar_rect(),
+                                popup_w,
+                                popup_h,
+                                work,
+                                margin,
                             );
-                            let _ = tray_win.set_position(tauri::Position::Physical(
-                                tauri::PhysicalPosition::new(x, y),
-                            ));
+                            place_tray_window_noactivate(&tray_win, x, y, popup_w, popup_h, false);
+                            return;
                         }
                     }
                 }
+                let _ = tray_win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(288.0, clamped_h)));
             }
         }
         return;
     }
 
     match action.as_str() {
-        "show" => show_main_window(&app),
-        "quit" => quit_app_cleanly(&app),
+        "show" => {
+            TRAY_WATCHER_GEN.fetch_add(1, Ordering::SeqCst);
+            show_main_window(&app);
+        }
+        "quit" => {
+            TRAY_WATCHER_GEN.fetch_add(1, Ordering::SeqCst);
+            quit_app_cleanly(&app);
+        }
         "hide" => {
+            TRAY_WATCHER_GEN.fetch_add(1, Ordering::SeqCst);
             if let Some(tray_win) = app.get_webview_window("tray-popup") {
                 let _ = tray_win.hide();
             }
@@ -512,7 +798,8 @@ fn main() {
         .manage(Mutex::new(settings_manager))
         .manage(TrayTelemetryState {
             snapshot: Mutex::new(serde_json::json!({ "state": "offline" })),
-            last_click: Mutex::new(None),
+            last_anchor: Mutex::new(None),
+            logical_height: Mutex::new(304.0),
         })
         .setup(|app| {
             let app_handle = app.handle().clone();
@@ -564,13 +851,19 @@ fn main() {
                         button,
                         button_state: MouseButtonState::Up,
                         position,
+                        rect,
                         ..
                     } = event
                     {
                         match button {
                             MouseButton::Left => show_main_window(tray.app_handle()),
                             MouseButton::Right => {
-                                position_and_toggle_tray_popup(tray.app_handle(), position.x, position.y);
+                                position_and_toggle_tray_popup(
+                                    tray.app_handle(),
+                                    position.x,
+                                    position.y,
+                                    rect,
+                                );
                             }
                             _ => {}
                         }
@@ -727,7 +1020,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_tray_popup_position, parse_handoff_args};
+    use super::{compute_tray_popup_position, parse_handoff_args, ScreenRect};
 
     #[test]
     fn parse_handoff_args_extracts_pid_and_autostart() {
@@ -748,15 +1041,33 @@ mod tests {
     }
 
     #[test]
-    fn clamp_tray_popup_stays_inside_work_area() {
-        // Bottom-right corner click on 1920x1080 monitor (work area 1920x1040)
-        let (x, y) = clamp_tray_popup_position(1850, 1060, 280, 280, 0, 0, 1920, 1040, 8);
-        assert_eq!(x, 1920 - 280 - 8);
-        assert_eq!(y, 1040 - 280 - 8);
+    fn tray_popup_never_covers_overflow_tray_or_taskbar() {
+        let work = ScreenRect { left: 0, top: 0, right: 1920, bottom: 1020 };
+        let taskbar = Some(ScreenRect { left: 0, top: 1020, right: 1920, bottom: 1080 });
+        let overflow = Some(ScreenRect { left: 1620, top: 880, right: 1860, bottom: 1012 });
 
-        // Top taskbar click
-        let (tx, ty) = clamp_tray_popup_position(1600, 18, 280, 280, 0, 40, 1920, 1080, 8);
-        assert_eq!(tx, 1600 - 140);
-        assert_eq!(ty, 48);
+        // 1. Right-click inside Windows 11 overflow flyout (^): sits cleanly to the LEFT of it
+        let (ox, oy) = compute_tray_popup_position(
+            1740, 940, None, overflow, taskbar, 360, 380, work, 10,
+        );
+        assert_eq!(ox + 360 + 10, 1620); // strictly left of overflow box — zero icon overlap!
+        assert_eq!(oy + 380, 1010);      // cleanly clamped 10px above the taskbar
+
+        // 2. Right-click on taskbar-pinned icon: sits strictly ABOVE taskbar
+        let icon = Some(ScreenRect { left: 1680, top: 1028, right: 1720, bottom: 1072 });
+        let (tx, ty) = compute_tray_popup_position(
+            1700, 1050, icon, None, taskbar, 360, 380, work, 10,
+        );
+        assert_eq!(tx, 1700 - 180);
+        assert!(ty + 380 <= 1020 - 10);  // strictly above taskbar
+
+        // 3. Top taskbar click: sits strictly BELOW top taskbar
+        let top_work = ScreenRect { left: 0, top: 48, right: 1920, bottom: 1080 };
+        let top_tb = Some(ScreenRect { left: 0, top: 0, right: 1920, bottom: 48 });
+        let (bx, by) = compute_tray_popup_position(
+            1600, 22, None, None, top_tb, 360, 380, top_work, 10,
+        );
+        assert_eq!(bx, 1600 - 180);
+        assert_eq!(by, 58);
     }
 }

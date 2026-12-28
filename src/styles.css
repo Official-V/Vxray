@@ -266,6 +266,95 @@ html[lang="fa"] .help-modal-body .help-rtl {
   color: var(--text-secondary);
 }
 
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.tb-right-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--ov-01);
+  margin: 0 4px 0 6px;
+  flex-shrink: 0;
+}
+
+/* Ultra-tiny plateless TUN toggle on the titlebar */
+.tb-tun-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  transition: background 0.15s ease;
+}
+
+.tb-tun-toggle:hover {
+  background: var(--ov-006);
+}
+
+.tb-tun-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  line-height: 1;
+  transition: color 0.16s ease;
+}
+
+.tb-tun-toggle.is-active .tb-tun-label,
+.tb-tun-toggle:hover .tb-tun-label {
+  color: var(--text-strong);
+}
+
+.tb-tun-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 22px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-2);
+  flex-shrink: 0;
+  transition: background 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease;
+}
+
+.tb-tun-track input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.tb-tun-thumb {
+  position: absolute;
+  left: 1.5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background 0.2s ease;
+}
+
+.tb-tun-toggle.is-active .tb-tun-track {
+  background: var(--solid);
+  border-color: var(--solid);
+}
+
+.tb-tun-toggle.is-active .tb-tun-thumb {
+  transform: translateX(9.5px);
+  background: var(--solid-inv);
+}
+
 .titlebar-controls {
   display: flex;
   height: 100%;
@@ -5071,91 +5160,6 @@ html[data-theme="light"] .tb-telemetry-popover {
 
 html[data-theme="light"] .tb-ip-copy.copied {
   color: #16a34a !important;
-}
-
-/* ===== Real Sliding TUN Toggle Directly Above Sidebar Connect Button ===== */
-.sidebar-tun-wrap {
-  width: 100%;
-  padding: 0 14px;
-  display: flex;
-  justify-content: center;
-  box-sizing: border-box;
-  margin-bottom: 2px;
-  transition: padding 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.sidebar.collapsed .sidebar-tun-wrap {
-  padding: 0;
-}
-
-.sidebar-tun-row {
-  width: 100%;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 10px;
-  background: var(--ov-003);
-  border: 1px solid var(--ov-008);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  cursor: pointer;
-  box-sizing: border-box;
-  user-select: none;
-  transition: background 0.16s ease, border-color 0.16s ease, width 0.25s ease, height 0.25s ease;
-}
-
-.sidebar-tun-row:hover {
-  background: var(--ov-007);
-  border-color: var(--ov-015);
-}
-
-.sidebar-tun-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
-  line-height: 1;
-  transition: color 0.16s ease;
-}
-
-.sidebar-tun-row.is-active .sidebar-tun-label,
-.sidebar-tun-row:hover .sidebar-tun-label {
-  color: var(--text-strong);
-}
-
-/* Exact small sliding toggle matching the previous dock toggle (scale 0.60 -> 30x15.6px) */
-.sidebar-tun-toggle {
-  transform: scale(0.60);
-  transform-origin: center right;
-  margin: -5px 0 -5px -18px;
-}
-
-/* Collapsed sidebar: compact vertical stack (tiny TUN label over the exact small sliding toggle) */
-.sidebar.collapsed .sidebar-tun-row {
-  width: 52px;
-  height: auto;
-  padding: 5px 0 4px;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  background: transparent;
-  border-color: transparent;
-  border-radius: 10px;
-}
-
-.sidebar.collapsed .sidebar-tun-row:hover {
-  background: var(--ov-005);
-}
-
-.sidebar.collapsed .sidebar-tun-label {
-  font-size: 9.5px;
-  letter-spacing: 0.07em;
-}
-
-.sidebar.collapsed .sidebar-tun-toggle {
-  transform-origin: center center;
-  margin: -5px -10px;
 }
 
 /* Authentic iOS Activity Indicator (White) */

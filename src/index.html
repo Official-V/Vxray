@@ -99,15 +99,25 @@
       </div>
     </div>
 
-    <div class="titlebar-controls">
-      <div class="titlebar-button" id="titlebar-minimize">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2" y1="6" x2="10" y2="6"></line></svg>
+    <div class="titlebar-right">
+      <div class="tb-tun-toggle" id="sidebar-tun-btn" role="button" tabindex="0" onclick="toggleTunUI()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleTunUI();}" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun" aria-pressed="false">
+        <span class="tb-tun-label">TUN</span>
+        <span class="tb-tun-track" aria-hidden="true">
+          <input type="checkbox" id="micro-tun-checkbox" tabindex="-1">
+          <span class="tb-tun-thumb"></span>
+        </span>
       </div>
-      <div class="titlebar-button" id="titlebar-maximize">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="1.5" width="7" height="7"></rect></svg>
-      </div>
-      <div class="titlebar-button titlebar-close" id="titlebar-close">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="10" y2="10"></line><line x1="10" y1="2" x2="2" y2="10"></line></svg>
+      <span class="tb-right-sep" aria-hidden="true"></span>
+      <div class="titlebar-controls">
+        <div class="titlebar-button" id="titlebar-minimize">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2" y1="6" x2="10" y2="6"></line></svg>
+        </div>
+        <div class="titlebar-button" id="titlebar-maximize">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="1.5" width="7" height="7"></rect></svg>
+        </div>
+        <div class="titlebar-button titlebar-close" id="titlebar-close">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="10" y2="10"></line><line x1="10" y1="2" x2="2" y2="10"></line></svg>
+        </div>
       </div>
     </div>
   </div>
@@ -149,17 +159,6 @@
         <!-- Hidden elements to keep app.js happy -->
         <span id="country-name" style="display:none;" data-i18n="status.ready">Ready</span>
         <input type="checkbox" id="tun-toggle" checked style="display:none;">
-
-        <!-- Real Sliding TUN Toggle directly above Connect -->
-        <div class="sidebar-tun-wrap">
-          <div class="sidebar-tun-row" id="sidebar-tun-btn" role="button" tabindex="0" onclick="toggleTunUI()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleTunUI();}" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun" aria-pressed="false">
-            <span class="sidebar-tun-label">TUN</span>
-            <label class="toggle-switch sidebar-tun-toggle" style="pointer-events: none;">
-              <input type="checkbox" id="micro-tun-checkbox">
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-        </div>
 
         <!-- Clean Sidebar Connect Button -->
         <div class="sidebar-connect" id="lcd-capsule">

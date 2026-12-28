@@ -104,6 +104,7 @@ let _lastDashPing = null;
 function updateSmartDash(state, pingMs = null) {
   _lastDashState = state;
   _lastDashPing = pingMs;
+  if (typeof refreshSpeedTestRouteUi === 'function') refreshSpeedTestRouteUi();
 
   const dash = document.getElementById('lcd-network');
   const capsule = document.getElementById('lcd-capsule');
@@ -477,6 +478,10 @@ function switchTab(index) {
   if (index === 1) {
     refreshSubscriptions();
   }
+  if (index === 4) {
+    initSpeedTestDial();
+    refreshSpeedTestRouteUi();
+  }
 }
 
 // ===== Server List =====
@@ -714,7 +719,21 @@ async function refreshServerList() {
       const actionsEl = document.createElement('div');
       actionsEl.className = 'group-actions';
 
-      // Hover-visible ping button on the header (available for both manual & subscription groups)
+      // Quick-update subscription button on header bar (beside latency antenna button)
+      let hoverUpdateBtn = null;
+      if (groupKey !== 'manual') {
+        hoverUpdateBtn = document.createElement('button');
+        hoverUpdateBtn.className = 'group-action-btn group-update-btn' + (updatingSubGroups.has(groupKey) ? ' is-updating' : '');
+        hoverUpdateBtn.title = t('group.update_sub');
+        hoverUpdateBtn.innerHTML = GROUP_UPDATE_ICON_SVG;
+        hoverUpdateBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (updatingSubGroups.has(groupKey)) return;
+          updateSingleSubscription(groupKey);
+        });
+      }
+
+      // Latency test button on the header (iOS antenna icon; smooth orbital ring while testing)
       const hoverPingBtn = document.createElement('button');
       hoverPingBtn.className = 'group-action-btn ping-all-btn';
       setGroupPingBtnVisual(hoverPingBtn, activePingGroupKey === groupKey);
@@ -951,6 +970,7 @@ async function refreshServerList() {
       }
 
       header.appendChild(countEl);
+      if (hoverUpdateBtn) { header.appendChild(hoverUpdateBtn); }
       if (hoverPingBtn) { header.appendChild(hoverPingBtn); }
       header.appendChild(actionsEl);
 
@@ -2208,9 +2228,14 @@ function createGlowLoaderMarkup() {
   return '<span class="latency-spinner-wrap" aria-hidden="true"><span class="latency-spinner-track"></span><span class="latency-spinner"></span></span>';
 }
 
-const GROUP_PING_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>';
-const GROUP_STOP_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12"></rect></svg>';
+// iOS-style SF Symbols antenna.radiowaves.left.and.right icon for group latency test
+const GROUP_PING_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="1.5" fill="currentColor" stroke="none"></circle><line x1="12" y1="11.5" x2="12" y2="21"></line><path d="M8.8 13.2a4.5 4.5 0 0 1 0-6.4"></path><path d="M15.2 6.8a4.5 4.5 0 0 1 0 6.4"></path><path d="M5.6 16.4a9 9 0 0 1 0-12.8"></path><path d="M18.4 3.6a9 9 0 0 1 0 12.8"></path></svg>';
+// Sleek orbital radar ring with subtle center stop glyph while testing (no flashing red square)
+const GROUP_TESTING_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><circle cx="12" cy="12" r="8.5" stroke-width="1.75" opacity="0.2"></circle><path class="ping-orbit-ring" d="M12 3.5a8.5 8.5 0 0 1 8.1 5.95" stroke-width="2.1"></path><rect class="ping-orbit-core" x="9.5" y="9.5" width="5" height="5" rx="1.2" fill="currentColor" stroke="none"></rect></svg>';
+// Crisp circular refresh icon for one-click subscription update beside latency antenna
+const GROUP_UPDATE_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path></svg>';
 
+let updatingSubGroups = new Set();
 let activePingRunId = 0;
 let activePingGroupKey = null;
 let activePingAnswered = new Set();
@@ -2219,8 +2244,9 @@ let activePingResults = new Map();
 
 function setGroupPingBtnVisual(btn, isActive) {
   if (!btn) return;
+  btn.classList.toggle('is-testing', !!isActive);
   btn.title = isActive ? t('group.stop') : t('group.test_latency');
-  btn.innerHTML = isActive ? GROUP_STOP_ICON_SVG : GROUP_PING_ICON_SVG;
+  btn.innerHTML = isActive ? GROUP_TESTING_ICON_SVG : GROUP_PING_ICON_SVG;
 }
 
 function updateGroupPingBtnByKey(groupKey, isActive) {
@@ -2494,33 +2520,36 @@ async function deleteSubscription(groupKey) {
 }
 
 async function updateSingleSubscription(groupKey) {
+  if (updatingSubGroups.has(groupKey)) return;
+  updatingSubGroups.add(groupKey);
+
   const btnId = `group-update-${hashCode(groupKey)}`;
   const btn = document.getElementById(btnId);
   if (btn) btn.classList.add('updating');
 
   const groupEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
   const headerEl = groupEl ? groupEl.querySelector('.group-header') : null;
-  let headerSpinner = null;
-  if (headerEl && !headerEl.querySelector('.group-refresh-spinner')) {
-    headerEl.classList.add('is-updating');
-    headerSpinner = document.createElement('span');
-    headerSpinner.className = 'group-refresh-spinner';
-    headerSpinner.innerHTML = createGlowLoaderMarkup();
-    const countNode = headerEl.querySelector('.group-count');
-    if (countNode) headerEl.insertBefore(headerSpinner, countNode);
-    else headerEl.appendChild(headerSpinner);
-  }
+  const headerUpdateBtn = headerEl ? headerEl.querySelector('.group-update-btn') : null;
+  if (headerEl) headerEl.classList.add('is-updating');
+  if (headerUpdateBtn) headerUpdateBtn.classList.add('is-updating');
 
   try {
     await invoke('update_subscription', { url: groupKey });
+    updatingSubGroups.delete(groupKey);
     await refreshServerList();
     log(t('log.sub_updated', null, {name: (groupKey.split('/')[2] || groupKey)}));
   } catch (e) {
+    updatingSubGroups.delete(groupKey);
     log(t('log.update_failed', null, {err: e}));
   }
 
-  if (headerSpinner && headerSpinner.parentNode) headerSpinner.remove();
+  const freshGroupEl = document.querySelector(`.sub-group[data-group-key="${CSS.escape(groupKey)}"]`);
+  const freshHeader = freshGroupEl ? freshGroupEl.querySelector('.group-header') : null;
+  const freshHeaderBtn = freshHeader ? freshHeader.querySelector('.group-update-btn') : null;
+  if (freshHeader) freshHeader.classList.remove('is-updating');
+  if (freshHeaderBtn) freshHeaderBtn.classList.remove('is-updating');
   if (headerEl) headerEl.classList.remove('is-updating');
+  if (headerUpdateBtn) headerUpdateBtn.classList.remove('is-updating');
   if (btn) btn.classList.remove('updating');
 }
 
@@ -3590,6 +3619,19 @@ let updateDownloading = false;
 let updateCheckError = null;     // only set when a check the user asked for failed
 let downloadedInstallerPath = null;
 let updateProgressUnlisten = null;
+let updateDownloadState = {
+  state: 'idle',                 // 'idle' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'error'
+  downloaded: 0,
+  total: 0,
+  percent: 0,
+  speed_bps: 0,
+  eta_secs: null,
+  route: '',
+  filename: '',
+  error: null
+};
+let patchNotesOpen = false;
+let cachedPatchNotesByVersion = {};
 let appVersion = '';
 let systemInfoLoaded = false;
 let lastSystemInfo = null;
@@ -3597,8 +3639,169 @@ let lastSystemInfo = null;
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n <= 0) return '0 MB';
+  if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
   const mb = n / (1024 * 1024);
   return mb < 10 ? mb.toFixed(1) + ' MB' : Math.round(mb) + ' MB';
+}
+
+function formatDownloadSpeed(bps) {
+  const n = Number(bps) || 0;
+  if (n <= 0) return '';
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB/s';
+  return Math.max(1, Math.round(n / 1024)) + ' KB/s';
+}
+
+function formatEtaDuration(secs) {
+  if (secs === null || secs === undefined || !isFinite(secs) || secs <= 0) return '';
+  const s = Math.ceil(secs);
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+}
+
+// Extracts a localized section from a GitHub Release body formatted with optional invisible
+// HTML comments:
+//   <!-- vxray-i18n:fa
+//   ... Persian notes ...
+//   -->
+// GitHub visitors see clean English only, while Vxray automatically renders the user's
+// selected language and falls back cleanly to built-in translations or English.
+function extractLocalizedReleaseNotes(rawBody, lang) {
+  const raw = (rawBody || '').trim();
+  const targetLang = (lang || getCurrentLang() || 'en').toLowerCase();
+  if (!raw) return { text: '', localizedFound: false };
+
+  const blockRe = /<!--\s*vxray-i18n:([a-zA-Z0-9_-]+)\s*\r?\n([\s\S]*?)-->/g;
+  let matchedLangBlock = '';
+  let match;
+  while ((match = blockRe.exec(raw)) !== null) {
+    if ((match[1] || '').toLowerCase() === targetLang) {
+      matchedLangBlock = (match[2] || '').trim();
+      break;
+    }
+  }
+  if (matchedLangBlock) {
+    return { text: matchedLangBlock, localizedFound: true };
+  }
+
+  const strippedEnglish = raw
+    .replace(/<!--\s*vxray-i18n:[a-zA-Z0-9_-]+[\s\S]*?-->/g, '')
+    .trim();
+  return {
+    text: strippedEnglish,
+    localizedFound: targetLang === 'en'
+  };
+}
+
+function normalizeReleaseKey(version) {
+  const clean = (version || '').trim().replace(/^v+/i, '');
+  return clean.endsWith('.0') ? clean.slice(0, -2) : clean;
+}
+
+function resolveLocalizedNotes(version, rawRemoteBody, lang) {
+  const targetLang = (lang || getCurrentLang() || 'en').toLowerCase();
+  const verKey = normalizeReleaseKey(version);
+  const builtinKey = verKey ? 'whats_new.' + verKey : '';
+  const builtinEntry = builtinKey && typeof I18N_STRINGS !== 'undefined' ? I18N_STRINGS[builtinKey] : null;
+
+  const parsed = extractLocalizedReleaseNotes(rawRemoteBody, targetLang);
+  if (parsed.text && parsed.localizedFound) {
+    return { text: parsed.text, effectiveLang: targetLang };
+  }
+  // If remote notes had no block for this language (or release isn't published on GitHub yet),
+  // use the built-in localized notes for this version when available.
+  if (builtinEntry && builtinEntry[targetLang]) {
+    return { text: builtinEntry[targetLang], effectiveLang: targetLang };
+  }
+  if (parsed.text) {
+    return { text: parsed.text, effectiveLang: 'en' };
+  }
+  if (builtinEntry && builtinEntry.en) {
+    return { text: builtinEntry.en, effectiveLang: 'en' };
+  }
+  return { text: '', effectiveLang: targetLang };
+}
+
+// Safe DOM-only light markdown renderer (headings, bullet lists, **bold**, `code`) so remote
+// GitHub release bodies can never inject HTML/script while still reading cleanly without raw backticks.
+function appendInlineFormattedText(parent, line) {
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(line)) !== null) {
+    if (m.index > last) {
+      parent.appendChild(document.createTextNode(line.slice(last, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      const strong = document.createElement('strong');
+      strong.textContent = tok.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      const code = document.createElement('code');
+      code.textContent = tok.slice(1, -1);
+      parent.appendChild(code);
+    }
+    last = m.index + tok.length;
+  }
+  if (last < line.length) {
+    parent.appendChild(document.createTextNode(line.slice(last)));
+  }
+}
+
+function renderFormattedNotes(container, markdownText, lang) {
+  if (!container) return;
+  container.innerHTML = '';
+  const effectiveLang = (lang || getCurrentLang() || 'en').toLowerCase();
+  const rtl = effectiveLang === 'fa';
+  container.classList.toggle('notes-rtl', rtl);
+  container.dir = rtl ? 'rtl' : 'ltr';
+
+  const text = (markdownText || '').trim();
+  if (!text) {
+    const p = document.createElement('p');
+    p.className = 'support-notes-para';
+    p.textContent = t('support.no_patch_notes');
+    container.appendChild(p);
+    return;
+  }
+
+  const lines = text.split(/\r?\n/);
+  let currentList = null;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      currentList = null;
+      continue;
+    }
+    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      currentList = null;
+      const h = document.createElement('h4');
+      h.className = 'support-notes-heading';
+      appendInlineFormattedText(h, headingMatch[1]);
+      container.appendChild(h);
+      continue;
+    }
+    const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
+    if (bulletMatch) {
+      if (!currentList) {
+        currentList = document.createElement('ul');
+        currentList.className = 'support-notes-list';
+        container.appendChild(currentList);
+      }
+      const li = document.createElement('li');
+      appendInlineFormattedText(li, bulletMatch[1]);
+      currentList.appendChild(li);
+      continue;
+    }
+    currentList = null;
+    const p = document.createElement('p');
+    p.className = 'support-notes-para';
+    appendInlineFormattedText(p, line);
+    container.appendChild(p);
+  }
 }
 
 // Only a check the user triggered gets to put an error on screen. The startup probe is
@@ -3619,9 +3822,6 @@ async function checkForUpdates(manual) {
 
   const btn = document.getElementById('btn-check-updates');
   const label = document.getElementById('support-check-label');
-  // Only a check the user asked for owns the button. The startup probe used to disable it and
-  // relabel it for up to thirty seconds, so on a network that will not answer the control sat
-  // there greyed out and unresponsive, reading as "stuck on checking".
   if (manual) {
     if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
     if (label) { label.textContent = t('support.checking'); label.dir = 'auto'; }
@@ -3644,15 +3844,37 @@ async function checkForUpdates(manual) {
 
     const available = !!(lastUpdateInfo && lastUpdateInfo.update_available);
     setUpdateBadges(available);
-    // Repaint regardless of who asked. Gating this on `manual || available` left the card
-    // pulsing forever after a silent check came back empty: opening the tab had already painted
-    // the checking state, and nothing in that branch ever replaced it.
+    if (available && lastUpdateInfo.download_url) {
+      await syncUpdateDownloadState();
+    }
     renderUpdateCard();
+    renderDownloadCenter();
 
     if (updatePendingManual) {
       updatePendingManual = false;
       checkForUpdates(true);
     }
+  }
+}
+
+async function syncUpdateDownloadState() {
+  if (!lastUpdateInfo || !lastUpdateInfo.download_url || updateDownloading) return;
+  try {
+    const st = await invoke('get_update_download_state', {
+      url: lastUpdateInfo.download_url,
+      expectedSize: lastUpdateInfo.download_size || null
+    });
+    if (st && st.state) {
+      updateDownloadState = Object.assign({}, updateDownloadState, st);
+      if (st.state === 'completed' && st.file_path) {
+        downloadedInstallerPath = st.file_path;
+      } else if (st.state !== 'completed') {
+        downloadedInstallerPath = null;
+      }
+      renderDownloadCenter();
+    }
+  } catch (e) {
+    console.error('could not read update download state:', e);
   }
 }
 
@@ -3676,10 +3898,37 @@ async function renderSupportVersion() {
   }
 }
 
-// Rebuilds the state card from whatever the last check returned. The card is one element
-// that swaps its look by class. Release notes are the one piece of remote content here;
-// they are assigned as textContent rather than innerHTML, which is what stops a stray tag
-// in a GitHub markdown body from ever executing.
+async function loadPatchNotesIntoBox(box, myVersion) {
+  const verKey = normalizeReleaseKey(myVersion);
+  const lang = getCurrentLang();
+
+  // Instant render from built-in localized notes or cache while optionally refreshing from GitHub
+  if (Object.prototype.hasOwnProperty.call(cachedPatchNotesByVersion, verKey)) {
+    const resolved = resolveLocalizedNotes(verKey, cachedPatchNotesByVersion[verKey], lang);
+    renderFormattedNotes(box, resolved.text, resolved.effectiveLang);
+    return;
+  }
+
+  const instant = resolveLocalizedNotes(verKey, '', lang);
+  if (instant.text) {
+    renderFormattedNotes(box, instant.text, instant.effectiveLang);
+  }
+
+  try {
+    const remote = (await invoke('get_release_notes', { version: myVersion }) || '').trim();
+    cachedPatchNotesByVersion[verKey] = remote;
+    if (!box.isConnected) return;
+    const resolved = resolveLocalizedNotes(verKey, remote, getCurrentLang());
+    renderFormattedNotes(box, resolved.text, resolved.effectiveLang);
+  } catch (_) {
+    if (!box.isConnected) return;
+    if (!instant.text) {
+      renderFormattedNotes(box, '', getCurrentLang());
+    }
+  }
+}
+
+// Rebuilds the state card from whatever the last check returned.
 function renderUpdateCard() {
   const card = document.getElementById('support-update-card');
   if (!card) return;
@@ -3719,7 +3968,32 @@ function renderUpdateCard() {
     return;
   }
 
-  if (!lastUpdateInfo) { reset('empty'); return; }
+  if (!lastUpdateInfo) {
+    // Even before a GitHub check completes (or offline), offer What's New for the installed version
+    const localVer = (appVersion || '').trim();
+    if (!localVer) { reset('empty'); return; }
+    reset('up-to-date');
+    const actions = document.createElement('div');
+    actions.className = 'support-card-actions';
+    const btn = document.createElement('button');
+    btn.className = 'support-gh-btn';
+    btn.type = 'button';
+    btn.textContent = t('support.patch_notes');
+    btn.dir = 'auto';
+    btn.addEventListener('click', () => {
+      patchNotesOpen = !patchNotesOpen;
+      renderUpdateCard();
+    });
+    actions.appendChild(btn);
+    card.appendChild(actions);
+    if (patchNotesOpen) {
+      const box = document.createElement('div');
+      box.className = 'support-notes';
+      card.appendChild(box);
+      loadPatchNotesIntoBox(box, localVer);
+    }
+    return;
+  }
 
   if (!lastUpdateInfo.update_available) {
     reset('up-to-date');
@@ -3730,16 +4004,7 @@ function renderUpdateCard() {
     card.appendChild(head);
     card.appendChild(leaf(t('support.up_to_date_desc'), ['support-card-desc']));
 
-    // The button is only offered here, when the installed version is the latest one, because
-    // the notes for a pending release are already shown in the card above.
-    //
-    // `lastUpdateInfo` describes the *latest* GitHub release, which is not necessarily this
-    // build: between a build and its release the installed version runs ahead of what has
-    // been published, and reusing those notes would answer "what's new in 2.1" with 2.0's
-    // changelog. The notes are fetched for the version the card actually names, on demand --
-    // the anonymous API is rate-limited hard enough that fetching them on every tab open
-    // would be the difference between a button that works and one that rate-limits.
-    const myVersion = (lastUpdateInfo.current_version || '').trim();
+    const myVersion = (lastUpdateInfo.current_version || appVersion || '').trim();
     if (myVersion) {
       const actions = document.createElement('div');
       actions.className = 'support-card-actions';
@@ -3748,31 +4013,19 @@ function renderUpdateCard() {
       btn.type = 'button';
       btn.textContent = t('support.patch_notes');
       btn.dir = 'auto';
-      // Toggle rather than navigate: the notes belong with the rest of the card, and a panel here
-      // reuses the exact styling the available-update branch already paints its notes with.
-      btn.addEventListener('click', async () => {
-        const existing = card.querySelector('.support-notes');
-        if (existing) {
-          existing.remove();
-          return;
-        }
-        const box = document.createElement('div');
-        box.className = 'support-notes';
-        box.dir = 'auto';
-        card.appendChild(box);
-        try {
-          // A version that has not been published yet has no notes on GitHub; the backend
-          // reports that as an empty string rather than an error, and an empty body is the
-          // same as no button at all.
-          const notes = (await invoke('get_release_notes', { version: myVersion }) || '').trim();
-          // Remote content: assigned, never parsed as markup.
-          box.textContent = notes || t('support.no_patch_notes');
-        } catch (err) {
-          box.textContent = t('support.no_patch_notes');
-        }
+      btn.addEventListener('click', () => {
+        patchNotesOpen = !patchNotesOpen;
+        renderUpdateCard();
       });
       actions.appendChild(btn);
       card.appendChild(actions);
+
+      if (patchNotesOpen) {
+        const box = document.createElement('div');
+        box.className = 'support-notes';
+        card.appendChild(box);
+        loadPatchNotesIntoBox(box, myVersion);
+      }
     }
     return;
   }
@@ -3787,13 +4040,12 @@ function renderUpdateCard() {
   card.appendChild(head);
   card.appendChild(leaf(t('support.update_available_desc'), ['support-card-desc']));
 
-  const notes = (lastUpdateInfo.release_notes || '').trim();
-  if (notes) {
+  const resolvedNotes = resolveLocalizedNotes(tag, lastUpdateInfo.release_notes || '', getCurrentLang());
+  if (resolvedNotes.text) {
     card.appendChild(leaf(t('support.release_notes'), ['support-notes-title']));
     const box = document.createElement('div');
     box.className = 'support-notes';
-    box.dir = 'auto';
-    box.textContent = notes;
+    renderFormattedNotes(box, resolvedNotes.text, resolvedNotes.effectiveLang);
     card.appendChild(box);
   }
 
@@ -3801,13 +4053,16 @@ function renderUpdateCard() {
   actions.className = 'support-card-actions';
 
   if (lastUpdateInfo.download_url) {
-    const dl = document.createElement('button');
-    dl.className = 'support-download-btn';
-    dl.textContent = updateDownloading ? t('support.downloading') : t('support.download_install');
-    dl.dir = 'auto';
-    dl.disabled = updateDownloading;
-    dl.addEventListener('click', () => startUpdateDownload());
-    actions.appendChild(dl);
+    const dlState = updateDownloadState.state;
+    const hidePrimaryBtn = dlState === 'downloading' || dlState === 'paused' || dlState === 'verifying' || dlState === 'completed';
+    if (!hidePrimaryBtn) {
+      const dl = document.createElement('button');
+      dl.className = 'support-download-btn';
+      dl.textContent = dlState === 'error' ? t('support.dl.retry') : t('support.download_install');
+      dl.dir = 'auto';
+      dl.addEventListener('click', () => startUpdateDownload());
+      actions.appendChild(dl);
+    }
   } else {
     card.appendChild(leaf(t('support.no_installer'), ['support-card-desc']));
   }
@@ -3821,83 +4076,257 @@ function renderUpdateCard() {
   card.appendChild(actions);
 }
 
-async function startUpdateDownload() {
-  if (updateDownloading || !lastUpdateInfo || !lastUpdateInfo.download_url) return;
-  updateDownloading = true;
-  renderUpdateCard();
-
+function renderDownloadCenter() {
   const wrap = document.getElementById('support-progress-wrap');
   const fill = document.getElementById('support-progress-fill');
   const pct = document.getElementById('support-progress-percent');
-  const size = document.getElementById('support-progress-size');
+  const sizeEl = document.getElementById('support-progress-size');
+  const speedEl = document.getElementById('support-dl-speed');
+  const etaEl = document.getElementById('support-dl-eta');
   const label = document.getElementById('support-progress-label');
+  const routeBadge = document.getElementById('support-dl-route');
+  const pauseBtn = document.getElementById('btn-dl-pause');
+  const resumeBtn = document.getElementById('btn-dl-resume');
+  const resumeLabel = document.getElementById('btn-dl-resume-label');
+  const cancelBtn = document.getElementById('btn-dl-cancel');
   const installRow = document.getElementById('support-install-row');
+  const installName = document.getElementById('support-install-filename');
 
-  if (fill) fill.style.width = '0%';
-  if (pct) pct.textContent = '0%';
-  if (size) size.textContent = '';
-  if (label) { label.textContent = t('support.downloading'); label.dir = 'auto'; label.classList.remove('error'); }
-  if (installRow) installRow.classList.remove('visible');
-  if (wrap) wrap.classList.add('visible');
+  if (!wrap || !installRow) return;
 
-  // Percent events come from the backend as it streams; only the newest subscription is
-  // wanted, so the previous listener is dropped before attaching a new one.
+  const st = updateDownloadState.state || 'idle';
+  const pc = Math.max(0, Math.min(100, Math.round(updateDownloadState.percent || 0)));
+
+  wrap.classList.remove('visible', 'state-downloading', 'state-paused', 'state-error');
+  installRow.classList.remove('visible');
+
+  if (st === 'idle' || st === 'cancelled') {
+    return;
+  }
+
+  if (st === 'completed' && downloadedInstallerPath) {
+    installRow.classList.add('visible');
+    if (installName) installName.textContent = updateDownloadState.filename || '';
+    const ready = document.getElementById('support-ready-text');
+    if (ready && !ready.classList.contains('error')) {
+      ready.textContent = t('support.ready_to_install');
+      ready.dir = 'auto';
+    }
+    return;
+  }
+
+  wrap.classList.add('visible');
+  if (st === 'downloading' || st === 'verifying') wrap.classList.add('state-downloading');
+  else if (st === 'paused') wrap.classList.add('state-paused');
+  else if (st === 'error') wrap.classList.add('state-error');
+
+  if (fill) fill.style.width = pc + '%';
+  if (pct) pct.textContent = pc + '%';
+
+  if (label) {
+    label.classList.toggle('error', st === 'error');
+    if (st === 'downloading') label.textContent = t('support.downloading');
+    else if (st === 'verifying') label.textContent = t('support.dl.verifying');
+    else if (st === 'paused') label.textContent = t('support.dl.paused');
+    else if (st === 'error') label.textContent = updateDownloadState.error || t('support.check_failed');
+    label.dir = 'auto';
+  }
+
+  if (routeBadge) {
+    if (updateDownloadState.route === 'proxy' || updateDownloadState.route === 'direct') {
+      routeBadge.style.display = '';
+      routeBadge.classList.toggle('is-direct', updateDownloadState.route === 'direct');
+      routeBadge.textContent = updateDownloadState.route === 'proxy'
+        ? t('support.dl.route_proxy')
+        : t('support.dl.route_direct');
+    } else {
+      routeBadge.style.display = 'none';
+    }
+  }
+
+  if (sizeEl) {
+    const dlBytes = updateDownloadState.downloaded || 0;
+    const totalBytes = updateDownloadState.total || (lastUpdateInfo && lastUpdateInfo.download_size) || 0;
+    sizeEl.textContent = totalBytes > 0
+      ? formatBytes(dlBytes) + ' / ' + formatBytes(totalBytes)
+      : (dlBytes > 0 ? formatBytes(dlBytes) : '');
+  }
+
+  if (speedEl) {
+    speedEl.textContent = st === 'downloading' ? formatDownloadSpeed(updateDownloadState.speed_bps) : '';
+  }
+
+  if (etaEl) {
+    const etaStr = st === 'downloading' ? formatEtaDuration(updateDownloadState.eta_secs) : '';
+    etaEl.textContent = etaStr ? t('support.dl.eta', null, { eta: etaStr }) : '';
+    etaEl.dir = 'auto';
+  }
+
+  if (pauseBtn) {
+    pauseBtn.style.display = st === 'downloading' ? '' : 'none';
+    pauseBtn.disabled = false;
+  }
+  if (resumeBtn) {
+    const showResume = st === 'paused' || st === 'error';
+    resumeBtn.style.display = showResume ? '' : 'none';
+    resumeBtn.disabled = false;
+    if (resumeLabel) {
+      resumeLabel.textContent = st === 'error' ? t('support.dl.retry') : t('support.dl.resume');
+    }
+  }
+  if (cancelBtn) {
+    cancelBtn.style.display = st === 'verifying' ? 'none' : '';
+    cancelBtn.disabled = false;
+  }
+}
+
+async function startUpdateDownload() {
+  if (updateDownloading || !lastUpdateInfo || !lastUpdateInfo.download_url) return;
+  updateDownloading = true;
+  updateDownloadState = Object.assign({}, updateDownloadState, {
+    state: 'downloading',
+    error: null,
+    total: updateDownloadState.total || lastUpdateInfo.download_size || 0
+  });
+  renderUpdateCard();
+  renderDownloadCenter();
+
   try {
     if (updateProgressUnlisten) { updateProgressUnlisten(); updateProgressUnlisten = null; }
     updateProgressUnlisten = await window.__TAURI__.event.listen('update-download-progress', (e) => {
       const p = (e && e.payload) || {};
-      const pc = Math.max(0, Math.min(100, Math.round(p.percent || 0)));
-      if (fill) fill.style.width = pc + '%';
-      if (pct) pct.textContent = pc + '%';
-      if (size) {
-        size.textContent = p.total > 0
-          ? formatBytes(p.downloaded) + ' / ' + formatBytes(p.total)
-          : formatBytes(p.downloaded);
+      updateDownloadState = Object.assign({}, updateDownloadState, p);
+      if (p.state === 'completed' && p.file_path) {
+        downloadedInstallerPath = p.file_path;
       }
+      renderDownloadCenter();
     });
   } catch (e) {
     console.error('could not subscribe to download progress:', e);
   }
 
   try {
-    downloadedInstallerPath = await invoke('download_update', { url: lastUpdateInfo.download_url });
-    if (wrap) wrap.classList.remove('visible');
-    if (installRow) installRow.classList.add('visible');
+    const finalPath = await invoke('download_update', {
+      url: lastUpdateInfo.download_url,
+      expectedSize: lastUpdateInfo.download_size || null
+    });
+    downloadedInstallerPath = finalPath;
+    updateDownloadState = Object.assign({}, updateDownloadState, {
+      state: 'completed',
+      percent: 100,
+      speed_bps: 0,
+      eta_secs: 0,
+      file_path: finalPath,
+      error: null
+    });
     const ready = document.getElementById('support-ready-text');
-    if (ready) { ready.classList.remove('error'); ready.dir = 'auto'; }
+    if (ready) {
+      ready.classList.remove('error');
+      ready.textContent = t('support.ready_to_install');
+      ready.dir = 'auto';
+    }
   } catch (e) {
-    // A failed download is not a failed check: keep the card in its "available" state so
-    // the button is live for a retry, and put the reason where the bar was.
-    console.error('update download failed:', e);
-    if (label) {
-      label.textContent = (e && e.message) ? e.message : String(e);
-      label.classList.add('error');
+    const msg = (e && e.message) ? e.message : String(e);
+    if (msg === 'PAUSED') {
+      updateDownloadState = Object.assign({}, updateDownloadState, {
+        state: 'paused',
+        speed_bps: 0,
+        eta_secs: null,
+        error: null
+      });
+    } else if (msg === 'CANCELLED') {
+      downloadedInstallerPath = null;
+      updateDownloadState = {
+        state: 'idle',
+        downloaded: 0,
+        total: lastUpdateInfo.download_size || 0,
+        percent: 0,
+        speed_bps: 0,
+        eta_secs: null,
+        route: '',
+        filename: '',
+        error: null
+      };
+    } else {
+      console.error('update download failed:', e);
+      updateDownloadState = Object.assign({}, updateDownloadState, {
+        state: 'error',
+        speed_bps: 0,
+        eta_secs: null,
+        error: msg
+      });
     }
   } finally {
     if (updateProgressUnlisten) { updateProgressUnlisten(); updateProgressUnlisten = null; }
     updateDownloading = false;
     renderUpdateCard();
+    renderDownloadCenter();
   }
 }
 
-// Hands the finished installer to the OS and quits; the backend clears the proxy and the
-// cores first, so nothing after this call runs in this process.
+async function pauseUpdateDownload() {
+  const pauseBtn = document.getElementById('btn-dl-pause');
+  if (pauseBtn) pauseBtn.disabled = true;
+  try {
+    await invoke('pause_update_download');
+  } catch (e) {
+    console.error('pause update download failed:', e);
+  }
+}
+
+function resumeUpdateDownload() {
+  startUpdateDownload();
+}
+
+async function cancelUpdateDownload() {
+  try {
+    await invoke('cancel_update_download', {
+      url: (lastUpdateInfo && lastUpdateInfo.download_url) || null
+    });
+  } catch (e) {
+    console.error('cancel update download failed:', e);
+  }
+  downloadedInstallerPath = null;
+  updateDownloading = false;
+  updateDownloadState = {
+    state: 'idle',
+    downloaded: 0,
+    total: (lastUpdateInfo && lastUpdateInfo.download_size) || 0,
+    percent: 0,
+    speed_bps: 0,
+    eta_secs: null,
+    route: '',
+    filename: '',
+    error: null
+  };
+  renderUpdateCard();
+  renderDownloadCenter();
+}
+
+// Hands the finished installer to the OS cleanly and lets the backend exit gracefully
+// after returning Ok(()) so the WebView never crashes on IPC disconnect.
 async function installDownloadedUpdate() {
   if (!downloadedInstallerPath) return;
   const btn = document.getElementById('btn-restart-install');
-  if (btn) { btn.disabled = true; }
+  const discardBtn = document.getElementById('btn-discard-update');
+  const ready = document.getElementById('support-ready-text');
+  if (btn) btn.disabled = true;
+  if (discardBtn) discardBtn.disabled = true;
+  if (ready) {
+    ready.classList.remove('error');
+    ready.textContent = t('support.dl.installing');
+    ready.dir = 'auto';
+  }
   try {
     await invoke('install_update', { path: downloadedInstallerPath });
   } catch (e) {
-    // Success never returns: the process hands over to the installer and quits. Reaching
-    // here means the handover itself was refused, so put the reason where the prompt was
-    // and leave the button live for another attempt.
     console.error('install handover failed:', e);
-    if (btn) { btn.disabled = false; }
-    const ready = document.getElementById('support-ready-text');
+    if (btn) btn.disabled = false;
+    if (discardBtn) discardBtn.disabled = false;
     if (ready) {
       ready.textContent = (e && e.message) ? e.message : String(e);
       ready.classList.add('error');
+      ready.dir = 'auto';
     }
   }
 }
@@ -3911,6 +4340,8 @@ function openSupportUrl(url) {
 function onSupportTabOpen() {
   renderSupportVersion();
   renderUpdateCard();
+  syncUpdateDownloadState();
+  renderDownloadCenter();
   if (!systemInfoLoaded) loadSystemInfo();
 }
 
@@ -6210,6 +6641,9 @@ window.browseExecutable = browseExecutable;
 window.handleAddProcessRule = handleAddProcessRule;
 window.checkForUpdates = checkForUpdates;
 window.startUpdateDownload = startUpdateDownload;
+window.pauseUpdateDownload = pauseUpdateDownload;
+window.resumeUpdateDownload = resumeUpdateDownload;
+window.cancelUpdateDownload = cancelUpdateDownload;
 window.installDownloadedUpdate = installDownloadedUpdate;
 window.copySystemInfo = copySystemInfo;
 window.openSupportUrl = openSupportUrl;
@@ -6250,9 +6684,11 @@ window.addEventListener('vxray-language-changed', () => {
   // No data-i18n hooks here -- the labels are assigned imperatively, so they need the
   // same re-render the other dynamic views already get.
   refreshStatsData().catch(() => {});
-  // The version badge, the update card and the system row are all JS-rendered too.
+  // The version badge, the update card, Download Center, Speed Test route/phase and system row are all JS-rendered.
   renderSupportVersion();
   renderUpdateCard();
+  renderDownloadCenter();
+  refreshSpeedTestRouteUi();
   if (systemInfoLoaded) renderSystemInfo();
 });
 
@@ -6332,20 +6768,198 @@ window.switchHelpLang = switchHelpLang;
 window.closeHelp = closeHelp;
 
 // -----------------------------------------
-// SPEED TEST MODULE
+// SPEED TEST MODULE (Precision Telemetry Dial)
 // -----------------------------------------
 
 let stActive = false;
 let stAbortController = null;
-// Bumped at the start of every run, so the retire-UI timer chain in `finally` can tell its own
-// run from a later one that has already re-shown the gauge.
 let stUiGeneration = 0;
+let stPhase = 'idle'; // 'idle' | 'ping' | 'download' | 'upload' | 'done'
+let stDialInitialized = false;
+let stSparkSamples = [];
+
+const ST_ARC_LEN = 469.14; // 240° arc of radius 112
+const ST_SCALE_STOPS = [0, 10, 25, 50, 100, 250, 500];
+
+function mbpsToDialRatio(mbps) {
+  const v = Math.max(0, Number(mbps) || 0);
+  const maxIdx = ST_SCALE_STOPS.length - 1;
+  if (v >= ST_SCALE_STOPS[maxIdx]) return 1;
+  for (let i = 0; i < maxIdx; i++) {
+    const lo = ST_SCALE_STOPS[i];
+    const hi = ST_SCALE_STOPS[i + 1];
+    if (v <= hi) {
+      const seg = (v - lo) / (hi - lo);
+      return (i + seg) / maxIdx;
+    }
+  }
+  return 0;
+}
+
+function initSpeedTestDial() {
+  if (stDialInitialized) return;
+  const ticksGroup = document.getElementById('st-dial-ticks');
+  if (!ticksGroup) return;
+  stDialInitialized = true;
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const cx = 160;
+  const cy = 152;
+  const startDeg = 150;
+  const sweepDeg = 240;
+  const totalMinor = 36;
+
+  for (let i = 0; i <= totalMinor; i++) {
+    const ratio = i / totalMinor;
+    const isMajor = i % 6 === 0;
+    const deg = startDeg + sweepDeg * ratio;
+    const rad = (deg * Math.PI) / 180;
+    const r1 = isMajor ? 123 : 124.5;
+    const r2 = isMajor ? 131 : 128.5;
+
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', (cx + r1 * Math.cos(rad)).toFixed(2));
+    line.setAttribute('y1', (cy + r1 * Math.sin(rad)).toFixed(2));
+    line.setAttribute('x2', (cx + r2 * Math.cos(rad)).toFixed(2));
+    line.setAttribute('y2', (cy + r2 * Math.sin(rad)).toFixed(2));
+    line.setAttribute('stroke-width', isMajor ? '1.6' : '1');
+    if (isMajor) line.setAttribute('class', 'major');
+    ticksGroup.appendChild(line);
+
+    if (isMajor) {
+      const stopIdx = i / 6;
+      const labelVal = ST_SCALE_STOPS[stopIdx];
+      const rText = 144;
+      const text = document.createElementNS(ns, 'text');
+      text.setAttribute('x', (cx + rText * Math.cos(rad)).toFixed(2));
+      text.setAttribute('y', (cy + rText * Math.sin(rad)).toFixed(2));
+      text.textContent = labelVal === 500 ? '500+' : String(labelVal);
+      ticksGroup.appendChild(text);
+    }
+  }
+}
+
+function refreshSpeedTestRouteUi() {
+  const pill = document.getElementById('st-route-pill');
+  const routeText = document.getElementById('st-route-text');
+  if (pill && routeText) {
+    const vpnActive = !!(isRunning && connectedServerLink);
+    pill.classList.toggle('is-vpn', vpnActive);
+    routeText.textContent = vpnActive ? t('speedtest.route.vpn') : t('speedtest.route.direct');
+    routeText.dir = 'auto';
+  }
+  setSpeedTestPhase(stPhase);
+}
+
+function setSpeedTestPhase(phase) {
+  stPhase = phase;
+  const container = document.getElementById('speedtest-container');
+  const phasePill = document.getElementById('st-phase-pill');
+  const startLabel = document.getElementById('st-start-label');
+  if (container) container.setAttribute('data-phase', phase);
+
+  if (phasePill) {
+    phasePill.className = 'st-phase-pill' + (phase !== 'idle' ? ' phase-' + phase : '');
+    const keyMap = {
+      idle: 'speedtest.phase.ready',
+      ping: 'speedtest.phase.ping',
+      download: 'speedtest.phase.download',
+      upload: 'speedtest.phase.upload',
+      done: 'speedtest.phase.done'
+    };
+    phasePill.textContent = t(keyMap[phase] || 'speedtest.phase.ready');
+    phasePill.dir = 'auto';
+  }
+
+  if (startLabel) {
+    startLabel.textContent = phase === 'done' ? t('speedtest.run_again') : t('speedtest.go');
+    startLabel.dir = 'auto';
+  }
+
+  const pingCard = document.getElementById('st-card-ping');
+  const jitterCard = document.getElementById('st-card-jitter');
+  const dlCard = document.getElementById('st-card-download');
+  const ulCard = document.getElementById('st-card-upload');
+  if (pingCard) pingCard.classList.toggle('is-active', phase === 'ping');
+  if (jitterCard) jitterCard.classList.toggle('is-active', phase === 'ping');
+  if (dlCard) dlCard.classList.toggle('is-active', phase === 'download');
+  if (ulCard) ulCard.classList.toggle('is-active', phase === 'upload');
+}
+
+function drawSpeedSparkline() {
+  const canvas = document.getElementById('st-sparkline');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  if (stSparkSamples.length < 2) return;
+
+  const maxVal = Math.max(10, ...stSparkSamples) * 1.15;
+  const isUpload = stPhase === 'upload';
+  const strokeColor = isUpload ? '#a78bfa' : '#22d3ee';
+  const fillTop = isUpload ? 'rgba(167, 139, 250, 0.28)' : 'rgba(34, 211, 238, 0.28)';
+  const fillBot = isUpload ? 'rgba(167, 139, 250, 0.0)' : 'rgba(34, 211, 238, 0.0)';
+
+  const stepX = w / Math.max(1, stSparkSamples.length - 1);
+  ctx.beginPath();
+  stSparkSamples.forEach((val, idx) => {
+    const x = idx * stepX;
+    const y = h - 3 - ((val / maxVal) * (h - 7));
+    if (idx === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Soft translucent area under curve
+  ctx.lineTo(w, h);
+  ctx.lineTo(0, h);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, fillTop);
+  grad.addColorStop(1, fillBot);
+  ctx.fillStyle = grad;
+  ctx.fill();
+}
+
+function setGauge(mbps, pushSample = false) {
+  const val = Math.max(0, Number(mbps) || 0);
+  const ratio = mbpsToDialRatio(val);
+  const offset = ST_ARC_LEN * (1 - ratio);
+
+  const elFill = document.getElementById('st-gauge-fill');
+  if (elFill) elFill.style.strokeDashoffset = offset.toFixed(2);
+
+  const tip = document.getElementById('st-dial-tip');
+  if (tip) {
+    const deg = 150 + 240 * ratio;
+    const rad = (deg * Math.PI) / 180;
+    tip.setAttribute('cx', (160 + 112 * Math.cos(rad)).toFixed(2));
+    tip.setAttribute('cy', (152 + 112 * Math.sin(rad)).toFixed(2));
+    tip.setAttribute('opacity', val > 0.05 ? '1' : '0');
+  }
+
+  const elVal = document.getElementById('st-speed-value');
+  if (elVal) elVal.textContent = val >= 100 ? val.toFixed(1) : val.toFixed(2);
+
+  if (pushSample) {
+    stSparkSamples.push(val);
+    if (stSparkSamples.length > 42) stSparkSamples.shift();
+    drawSpeedSparkline();
+  }
+}
 
 async function startSpeedTest() {
-  const btnGo = document.getElementById('st-btn-go-large');
-  const btnStop = document.getElementById('st-btn-stop');
-  const gaugeArea = document.getElementById('st-gauge-area');
-  const resultsArea = document.getElementById('st-results');
+  initSpeedTestDial();
+  refreshSpeedTestRouteUi();
 
   if (stActive) {
     if (stAbortController) {
@@ -6354,194 +6968,177 @@ async function startSpeedTest() {
     }
     return;
   }
-  
+
   stActive = true;
   stUiGeneration++;
+  const myGeneration = stUiGeneration;
   stAbortController = new AbortController();
   const signal = stAbortController.signal;
-  
-  // Transition UI: Hide GO, Show Gauge & STOP
-  btnGo.style.opacity = '0';
-  btnGo.style.pointerEvents = 'none';
-  
-  setTimeout(() => {
-      btnGo.style.display = 'none';
-      gaugeArea.style.display = 'flex';
-      btnStop.style.display = 'block';
-      setTimeout(() => {
-          gaugeArea.style.opacity = '1';
-          resultsArea.style.opacity = '1';
-      }, 50);
-  }, 300);
 
-  document.getElementById('st-val-ping').textContent = '---';
-  document.getElementById('st-val-download').textContent = '---';
-  document.getElementById('st-val-upload').textContent = '---';
-  setGauge(0);
-  
-  // Cloudflare endpoints
-  let dlUrl = 'https://speed.cloudflare.com/__down?bytes=500000000'; // 500MB to guarantee 5s on Gigabit
-  let ulUrl = 'https://speed.cloudflare.com/__up';
+  stSparkSamples = [];
+  drawSpeedSparkline();
+  setGauge(0, false);
 
-  // A domestic endpoint for the not-yet-connected ping. Measuring latency against a
-  // host inside Iran is what makes the number read as a local RTT; the previous
-  // google.com/generate_204 probe also tripped CORS from the webview and reported
-  // "Error". no-cors sidesteps that -- we only need the round trip, not the body.
+  const elPing = document.getElementById('st-val-ping');
+  const elJitter = document.getElementById('st-val-jitter');
+  const elDl = document.getElementById('st-val-download');
+  const elUl = document.getElementById('st-val-upload');
+  if (elPing) elPing.textContent = '—';
+  if (elJitter) elJitter.textContent = '—';
+  if (elDl) elDl.textContent = '—';
+  if (elUl) elUl.textContent = '—';
+
+  setSpeedTestPhase('ping');
+
+  const dlUrl = 'https://speed.cloudflare.com/__down?bytes=500000000';
+  const ulUrl = 'https://speed.cloudflare.com/__up';
   const irPingUrl = 'https://www.aparat.com/favicon.ico';
 
-  async function iranPing(signal) {
+  async function measureSingleRtt() {
+    if (isRunning && connectedServerLink) {
+      const rawLat = await invoke('get_live_ping', { link: connectedServerLink });
+      const n = typeof rawLat === 'number' ? rawLat : parseInt(rawLat, 10);
+      if (!isNaN(n) && n > 0) return n;
+      throw new Error('ping failed');
+    }
     const t0 = performance.now();
     await fetch(`${irPingUrl}?_=${Date.now()}`, { cache: 'no-store', mode: 'no-cors', signal });
-    return Math.round(performance.now() - t0);
+    return Math.max(1, Math.round(performance.now() - t0));
   }
 
+  let finishedCleanly = false;
   try {
-    let pingMs;
-
-    if (isRunning && connectedServerLink) {
-        try {
-            const rawLat = await invoke('get_live_ping', { link: connectedServerLink });
-            pingMs = typeof rawLat === 'number' ? rawLat : parseInt(rawLat);
-        } catch (_) {
-            pingMs = 'Error';
-        }
-    } else {
-        // Not connected: measure the round trip to a domestic Iranian host so the
-        // reading reflects the local network rather than an overseas CDN.
-        try {
-            pingMs = await iranPing(signal);
-        } catch (e) {
-            if (e.name === 'AbortError') throw e;
-            pingMs = 'Error';
-        }
+    // 1. Ping & Jitter (3 quick probes)
+    const rttSamples = [];
+    for (let i = 0; i < 3; i++) {
+      if (signal.aborted) throw new Error('Aborted');
+      try {
+        const ms = await measureSingleRtt();
+        rttSamples.push(ms);
+        if (elPing) elPing.textContent = String(Math.min(...rttSamples));
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+      }
+      if (i < 2) await new Promise(r => setTimeout(r, 120));
     }
-    
-    document.getElementById('st-val-ping').textContent = (typeof pingMs === 'number' ? pingMs + ' ms' : pingMs);
-    
-    // Download Test (5 seconds)
+
+    if (rttSamples.length > 0) {
+      const bestPing = Math.min(...rttSamples);
+      if (elPing) elPing.textContent = String(bestPing);
+      if (rttSamples.length >= 2) {
+        let diffSum = 0;
+        for (let i = 1; i < rttSamples.length; i++) {
+          diffSum += Math.abs(rttSamples[i] - rttSamples[i - 1]);
+        }
+        const jitter = Math.round(diffSum / (rttSamples.length - 1));
+        if (elJitter) elJitter.textContent = String(jitter);
+      } else if (elJitter) {
+        elJitter.textContent = '0';
+      }
+    } else {
+      if (elPing) elPing.textContent = '—';
+      if (elJitter) elJitter.textContent = '—';
+    }
+
+    if (signal.aborted) throw new Error('Aborted');
+
+    // 2. Download Test (8s)
+    stSparkSamples = [];
+    drawSpeedSparkline();
+    setSpeedTestPhase('download');
     const dlStart = performance.now();
     let receivedLength = 0;
+    let lastSampleAt = 0;
+
     try {
       const response = await fetch(dlUrl, { cache: 'no-store', signal });
       const reader = response.body.getReader();
-      
-      while(true) {
-        const {done, value} = await reader.read();
+
+      while (true) {
+        const { done, value } = await reader.read();
         if (done) break;
         receivedLength += value.length;
-        
-        const currentMs = performance.now() - dlStart;
-        if (currentMs > 100) {
-            const speedMbps = ((receivedLength / (currentMs / 1000)) * 8) / 1000000;
-            setGauge(speedMbps);
-            document.getElementById('st-val-download').textContent = speedMbps.toFixed(2);
+
+        const now = performance.now();
+        const currentMs = now - dlStart;
+        if (currentMs > 120) {
+          const speedMbps = ((receivedLength / (currentMs / 1000)) * 8) / 1000000;
+          const shouldPush = now - lastSampleAt >= 180;
+          if (shouldPush) lastSampleAt = now;
+          setGauge(speedMbps, shouldPush);
+          if (elDl) elDl.textContent = speedMbps >= 100 ? speedMbps.toFixed(1) : speedMbps.toFixed(2);
         }
-        
-        // Stop exactly after 8 seconds
+
         if (currentMs >= 8000) {
-            reader.cancel();
-            break;
+          reader.cancel();
+          break;
         }
       }
     } catch (e) {
       if (e.name !== 'AbortError') throw e;
     }
-    
+
     if (signal.aborted) throw new Error('Aborted');
-    
-    await new Promise(r => setTimeout(r, 1000));
+
+    await new Promise(r => setTimeout(r, 650));
     if (signal.aborted) throw new Error('Aborted');
-    setGauge(0);
-    
-    // Upload Test (7 seconds)
+
+    // 3. Upload Test (8s)
+    stSparkSamples = [];
+    drawSpeedSparkline();
+    setGauge(0, false);
+    setSpeedTestPhase('upload');
+
     const ulStart = performance.now();
-    const dummyData = new Uint8Array(200000000); // 200MB payload to guarantee 7s on Gigabit
-    
-    // For upload, we simulate progress by sending multiple smaller chunks, or since we can't track XHR upload progress easily with fetch, we'll just send a large payload and track time. 
-    // Actually, `fetch` doesn't support upload progress. Let's use XMLHttpRequest to track upload progress properly.
+    let lastUlSampleAt = 0;
+    const dummyData = new Uint8Array(200000000);
+
     await new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', ulUrl, true);
-        
-        // Handle abort
-        signal.addEventListener('abort', () => {
-            xhr.abort();
-            reject(new Error('Aborted'));
-        });
-        
-        xhr.upload.onprogress = (e) => {
-            const currentMs = performance.now() - ulStart;
-            if (currentMs > 100) {
-                const speedMbps = ((e.loaded / (currentMs / 1000)) * 8) / 1000000;
-                setGauge(speedMbps);
-                document.getElementById('st-val-upload').textContent = speedMbps.toFixed(2);
-            }
-            // Abort exactly after 8 seconds
-            if (currentMs >= 8000) {
-                xhr.abort();
-                resolve();
-            }
-        };
-        
-        xhr.onload = () => resolve();
-        xhr.onerror = () => reject(new Error('Network Error'));
-        
-        xhr.send(dummyData);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', ulUrl, true);
+
+      const onAbort = () => {
+        xhr.abort();
+        reject(new Error('Aborted'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      xhr.upload.onprogress = (e) => {
+        const now = performance.now();
+        const currentMs = now - ulStart;
+        if (currentMs > 120) {
+          const speedMbps = ((e.loaded / (currentMs / 1000)) * 8) / 1000000;
+          const shouldPush = now - lastUlSampleAt >= 180;
+          if (shouldPush) lastUlSampleAt = now;
+          setGauge(speedMbps, shouldPush);
+          if (elUl) elUl.textContent = speedMbps >= 100 ? speedMbps.toFixed(1) : speedMbps.toFixed(2);
+        }
+        if (currentMs >= 8000) {
+          xhr.abort();
+          resolve();
+        }
+      };
+
+      xhr.onload = () => resolve();
+      xhr.onerror = () => reject(new Error('Network Error'));
+      xhr.send(dummyData);
     });
+
+    finishedCleanly = !signal.aborted;
   } catch (e) {
-    if (e.name === 'AbortError' || e.message === 'Aborted') {
+    if (e && (e.name === 'AbortError' || e.message === 'Aborted')) {
       log(t('log.stopped_by_user'));
     } else {
-      log(t('log.speedtest_failed', null, {err: e}));
+      log(t('log.speedtest_failed', null, { err: e }));
     }
-    setGauge(0);
   } finally {
     stActive = false;
     stAbortController = null;
-
-    // Reset gauge to zero visually
-    setGauge(0);
-    document.getElementById('st-speed-value').textContent = '0.00';
-
-    // A run that ended while another is starting must not retire its UI. The timers below hold
-    // direct references to the shared gauge and buttons, so firing mid-run hides the gauge and
-    // re-shows GO while the new test is still measuring, and nothing in the new run repaints
-    // them. A generation count makes the chain a no-op for any run but its own; the GO click
-    // that starts a new one bumps it first.
-    const myGeneration = stUiGeneration;
-    setTimeout(() => {
-        if (myGeneration !== stUiGeneration) return;
-        gaugeArea.style.opacity = '0';
-        btnStop.style.display = 'none';
-
-        setTimeout(() => {
-            if (myGeneration !== stUiGeneration) return;
-            gaugeArea.style.display = 'none';
-            btnGo.style.display = 'block';
-            setTimeout(() => {
-                if (myGeneration !== stUiGeneration) return;
-                btnGo.style.opacity = '1';
-                btnGo.style.pointerEvents = 'auto';
-            }, 50);
-        }, 500);
-    }, 1500); // Wait 1.5 seconds so user can see it hit 0 before vanishing
+    if (myGeneration === stUiGeneration) {
+      setGauge(0, false);
+      setSpeedTestPhase(finishedCleanly ? 'done' : 'idle');
+    }
   }
-}
-
-function setGauge(mbps) {
-  const maxMbps = 100;
-  const val = Math.min(mbps, maxMbps);
-  const pct = val / maxMbps;
-  const offset = 251 - (251 * pct);
-  const elFill = document.getElementById('st-gauge-fill');
-  if (elFill) elFill.style.strokeDashoffset = offset;
-  
-  const deg = -90 + (180 * pct);
-  const elNeedle = document.getElementById('st-gauge-needle');
-  if (elNeedle) elNeedle.style.transform = 'rotate(' + deg + 'deg)';
-  
-  const elVal = document.getElementById('st-speed-value');
-  if (elVal) elVal.textContent = mbps.toFixed(2);
 }
 
 

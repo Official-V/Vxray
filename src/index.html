@@ -587,7 +587,7 @@
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"></path></svg>
         </div>
         <div class="support-hero-text">
-          <span class="support-version-badge" id="support-current-version">v2.2</span>
+          <span class="support-version-badge" id="support-current-version">v2.3</span>
           <span class="support-hero-tagline" data-i18n="support.hero.tagline">Fast, lightweight proxy client</span>
         </div>
         <button class="support-check-btn" id="btn-check-updates" onclick="checkForUpdates(true)">
@@ -599,20 +599,57 @@
       <!-- State card: filled by renderUpdateCard() from the last check result. -->
       <div class="support-card" id="support-update-card"></div>
 
+      <!-- Download Center: Start / Pause / Resume / Cancel / Retry with live speed, ETA & verification -->
       <div class="support-progress-wrap" id="support-progress-wrap">
-        <div class="support-progress-top">
-          <span class="support-progress-label" id="support-progress-label" data-i18n="support.downloading">Downloading update...</span>
+        <div class="support-dl-header">
+          <div class="support-dl-title-row">
+            <span class="support-dl-dot" id="support-dl-dot"></span>
+            <span class="support-progress-label" id="support-progress-label" data-i18n="support.downloading">Downloading update...</span>
+            <span class="support-dl-route-badge" id="support-dl-route" style="display:none;"></span>
+          </div>
           <span class="support-progress-percent" id="support-progress-percent">0%</span>
         </div>
         <div class="support-progress-track">
           <div class="support-progress-fill" id="support-progress-fill" style="width: 0%;"></div>
         </div>
-        <span class="support-progress-size" id="support-progress-size"></span>
+        <div class="support-dl-meta-row">
+          <div class="support-dl-stats">
+            <span class="support-progress-size" id="support-progress-size"></span>
+            <span class="support-dl-speed" id="support-dl-speed"></span>
+            <span class="support-dl-eta" id="support-dl-eta"></span>
+          </div>
+          <div class="support-dl-controls">
+            <button type="button" class="support-dl-ctrl-btn" id="btn-dl-pause" onclick="pauseUpdateDownload()">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+              <span data-i18n="support.dl.pause">Pause</span>
+            </button>
+            <button type="button" class="support-dl-ctrl-btn primary" id="btn-dl-resume" onclick="resumeUpdateDownload()" style="display:none;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+              <span id="btn-dl-resume-label" data-i18n="support.dl.resume">Resume</span>
+            </button>
+            <button type="button" class="support-dl-ctrl-btn danger" id="btn-dl-cancel" onclick="cancelUpdateDownload()">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              <span data-i18n="support.dl.cancel">Cancel</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="support-install-row" id="support-install-row">
-        <span class="support-ready-text" id="support-ready-text" data-i18n="support.ready_to_install">Download finished. Restart to install the new version.</span>
-        <button class="support-install-btn" id="btn-restart-install" onclick="installDownloadedUpdate()" data-i18n="support.restart_install">Restart &amp; Install</button>
+        <div class="support-install-info">
+          <div class="support-install-head">
+            <span class="support-verified-pill">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              <span data-i18n="support.dl.ready_badge">Verified</span>
+            </span>
+            <span class="support-install-filename" id="support-install-filename"></span>
+          </div>
+          <span class="support-ready-text" id="support-ready-text" data-i18n="support.ready_to_install">Installer verified and ready. Restart to update Vxray.</span>
+        </div>
+        <div class="support-install-actions">
+          <button type="button" class="support-dl-ctrl-btn danger" id="btn-discard-update" onclick="cancelUpdateDownload()" data-i18n="support.dl.discard">Discard</button>
+          <button type="button" class="support-install-btn" id="btn-restart-install" onclick="installDownloadedUpdate()" data-i18n="support.restart_install">Restart &amp; Install</button>
+        </div>
       </div>
     </div>
 
@@ -640,67 +677,126 @@
 </div>
 <!-- Page 4: Speed Test -->
 <div id="page-speedtest" class="page">
-  <div class="page-header"><h2 data-i18n="page.speedtest.title">Speed Test</h2></div>
+  <div class="page-header st-page-header">
+    <h2 data-i18n="page.speedtest.title">Speed Test</h2>
+    <div class="st-route-bar" id="st-route-bar">
+      <span class="st-route-pill" id="st-route-pill">
+        <span class="st-route-dot" id="st-route-dot"></span>
+        <span id="st-route-text" data-i18n="speedtest.route.direct">Direct Network</span>
+      </span>
+      <span class="st-phase-pill" id="st-phase-pill" data-i18n="speedtest.phase.ready">Ready</span>
+    </div>
+  </div>
 
-  <div class="speedtest-container">
+  <div class="speedtest-container" id="speedtest-container" data-phase="idle">
+    <!-- Precision 240° Radial Telemetry Dial -->
+    <div class="st-stage">
+      <div class="st-dial-shell">
+        <svg class="st-dial-svg" viewBox="0 0 320 270" aria-hidden="true">
+          <defs>
+            <linearGradient id="st-arc-grad-dl" x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#38bdf8" />
+              <stop offset="55%" stop-color="#22d3ee" />
+              <stop offset="100%" stop-color="#4ade80" />
+            </linearGradient>
+            <linearGradient id="st-arc-grad-ul" x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#60a5fa" />
+              <stop offset="60%" stop-color="#818cf8" />
+              <stop offset="100%" stop-color="#c084fc" />
+            </linearGradient>
+            <linearGradient id="st-arc-grad-idle" x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#60a5fa" />
+              <stop offset="100%" stop-color="#4ade80" />
+            </linearGradient>
+          </defs>
+          <!-- Outer calibrated ticks (drawn around center 160,152 radius 122 from 150° to 390°) -->
+          <g class="st-dial-ticks" id="st-dial-ticks"></g>
+          <!-- Subtle inner hairline track -->
+          <path class="st-dial-track-inner" d="M 73.4 202 A 100 100 0 1 1 246.6 202" />
+          <!-- Primary 240° track arc (r=112, arc length = 469.14) -->
+          <path class="st-dial-track" d="M 63.0 208 A 112 112 0 1 1 257.0 208" />
+          <!-- Active illuminated arc -->
+          <path class="st-dial-progress" id="st-gauge-fill" d="M 63.0 208 A 112 112 0 1 1 257.0 208" stroke-dasharray="469.14" stroke-dashoffset="469.14" />
+          <!-- Glowing comet tip positioned dynamically -->
+          <circle class="st-dial-tip" id="st-dial-tip" cx="63.0" cy="208" r="5" opacity="0" />
+        </svg>
 
-    <!-- Top Bar: Server Chooser -->
-    <div class="st-server-chooser-wrapper">
-      <div class="st-server-chooser">
-        <label class="st-label"><span data-i18n="speedtest.target_server">Target Test Server:</span> <span style="color: white; font-weight: normal; margin-left: 10px;" data-i18n="speedtest.optimal">Optimal Server (Auto)</span></label>
+        <!-- Center Telemetry Readout & Start Trigger -->
+        <div class="st-dial-center">
+          <button type="button" class="st-start-ring" id="st-btn-go-large" onclick="startSpeedTest()">
+            <span class="st-start-ring-pulse"></span>
+            <span class="st-start-ring-label" id="st-start-label" data-i18n="speedtest.go">Start</span>
+          </button>
+
+          <div class="st-live-readout" id="st-gauge-area">
+            <div class="st-speed-value" id="st-speed-value">0.00</div>
+            <div class="st-speed-unit" data-i18n="speedtest.mbps">Mbps</div>
+            <canvas class="st-sparkline" id="st-sparkline" width="156" height="36"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Contextual action button under the dial -->
+      <div class="st-action-slot">
+        <button type="button" class="st-btn-stop" id="st-btn-stop" onclick="startSpeedTest()">
+          <span class="st-stop-glyph"></span>
+          <span data-i18n="speedtest.stop">Stop</span>
+        </button>
       </div>
     </div>
 
-    <!-- Main Content Area -->
-    <div class="st-main-content">
-      <!-- Big Center GO Button -->
-      <button class="st-btn-go-large" id="st-btn-go-large" onclick="startSpeedTest()" data-i18n="speedtest.go">GO</button>
-
-      <!-- Gauge Area (Hidden initially) -->
-      <div class="st-gauge-area" id="st-gauge-area" style="display: none; opacity: 0;">
-        <div class="st-gauge-wrapper">
-          <svg class="st-gauge-svg" viewBox="0 0 200 120">
-            <path class="st-gauge-bg" d="M 20 100 A 80 80 0 0 1 180 100" />
-            <path class="st-gauge-fill" id="st-gauge-fill" d="M 20 100 A 80 80 0 0 1 180 100" stroke-dasharray="251" stroke-dashoffset="251" />
-            <polygon class="st-gauge-needle" id="st-gauge-needle" points="96,102 104,102 100,20" />
-            <circle class="st-gauge-center" cx="100" cy="100" r="6" />
-          </svg>
+    <!-- Unified 4-Metric Glass Telemetry Bar -->
+    <div class="st-metrics-bar" id="st-results">
+      <div class="st-metric" id="st-card-ping">
+        <div class="st-metric-head">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+          <span class="st-metric-label" data-i18n="speedtest.ping">Ping</span>
         </div>
-        <div class="st-speed-text">
-          <div class="st-speed-value" id="st-speed-value">0.00</div>
-          <div class="st-speed-unit" data-i18n="speedtest.mbps">Mbps</div>
+        <div class="st-metric-val-row">
+          <span class="st-metric-val" id="st-val-ping">—</span>
+          <span class="st-metric-unit" id="st-unit-ping">ms</span>
         </div>
       </div>
 
-      <!-- Stop Button (Hidden initially) -->
-      <button class="st-btn-stop" id="st-btn-stop" onclick="startSpeedTest()" style="display: none;" data-i18n="speedtest.stop">STOP</button>
+      <div class="st-metric-sep"></div>
+
+      <div class="st-metric" id="st-card-jitter">
+        <div class="st-metric-head">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h3l2-5 3 10 3-8 2 3h7"></path></svg>
+          <span class="st-metric-label" data-i18n="speedtest.jitter">Jitter</span>
+        </div>
+        <div class="st-metric-val-row">
+          <span class="st-metric-val" id="st-val-jitter">—</span>
+          <span class="st-metric-unit">ms</span>
+        </div>
+      </div>
+
+      <div class="st-metric-sep"></div>
+
+      <div class="st-metric" id="st-card-download">
+        <div class="st-metric-head st-head-dl">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+          <span class="st-metric-label" data-i18n="speedtest.download">Download</span>
+        </div>
+        <div class="st-metric-val-row">
+          <span class="st-metric-val" id="st-val-download">—</span>
+          <span class="st-metric-unit" data-i18n="speedtest.mbps">Mbps</span>
+        </div>
+      </div>
+
+      <div class="st-metric-sep"></div>
+
+      <div class="st-metric" id="st-card-upload">
+        <div class="st-metric-head st-head-ul">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
+          <span class="st-metric-label" data-i18n="speedtest.upload">Upload</span>
+        </div>
+        <div class="st-metric-val-row">
+          <span class="st-metric-val" id="st-val-upload">—</span>
+          <span class="st-metric-unit" data-i18n="speedtest.mbps">Mbps</span>
+        </div>
+      </div>
     </div>
-
-    <!-- Results Area -->
-    <div class="st-results" id="st-results">
-      <div class="st-result-card">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="st-icon"><polyline points="7 14 12 19 17 14"></polyline><line x1="12" y1="19" x2="12" y2="5"></line></svg>
-        <div class="st-result-labels">
-          <span class="st-label" data-i18n="speedtest.download">DOWNLOAD</span>
-          <span class="st-val" id="st-val-download">---</span>
-        </div>
-      </div>
-      <div class="st-result-card">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="st-icon"><polyline points="17 10 12 5 7 10"></polyline><line x1="12" y1="5" x2="12" y2="19"></line></svg>
-        <div class="st-result-labels">
-          <span class="st-label" data-i18n="speedtest.upload">UPLOAD</span>
-          <span class="st-val" id="st-val-upload">---</span>
-        </div>
-      </div>
-      <div class="st-result-card">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="st-icon"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-        <div class="st-result-labels">
-          <span class="st-label" data-i18n="speedtest.ping">PING</span>
-          <span class="st-val" id="st-val-ping">---</span>
-        </div>
-      </div>
-    </div>
-
   </div>
 </div>
       <!-- Floating Log Button -->

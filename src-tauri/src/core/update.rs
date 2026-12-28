@@ -10,10 +10,12 @@
 // a panic, and a failed check must never stop the app from working: the UI calls these
 // on demand and degrades to a "check failed" card.
 
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 #[cfg(windows)]
@@ -22,6 +24,19 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LATEST_API: &str = "https://api.github.com/repos/Official-V/Vxray/releases/latest";
 // GitHub rejects requests without a User-Agent, so identify ourselves.
 const USER_AGENT: &str = "Vxray-Updater (github.com/Official-V/Vxray)";
+
+const DL_IDLE: u8 = 0;
+const DL_RUNNING: u8 = 1;
+const DL_PAUSED: u8 = 2;
+const DL_CANCELLED: u8 = 3;
+
+const MIN_VALID_INSTALLER_BYTES: u64 = 512 * 1024; // 512 KB floor rejects HTML error pages
+
+static DOWNLOAD_GEN: AtomicU64 = AtomicU64::new(0);
+static DOWNLOAD_CMD: Lazy<tokio::sync::watch::Sender<(u64, u8)>> = Lazy::new(|| {
+    let (tx, _rx) = tokio::sync::watch::channel((0u64, DL_IDLE));
+    tx
+});
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct UpdateInfo {
@@ -36,12 +51,24 @@ pub struct UpdateInfo {
     pub published_at: String,
 }
 
-#[derive(Serialize, Clone)]
-#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct DownloadProgress {
+    pub state: String,
     pub downloaded: u64,
     pub total: u64,
     pub percent: u64,
+    pub speed_bps: u64,
+    pub eta_secs: Option<u64>,
+    pub route: String,
+    pub filename: String,
+    pub file_path: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct PartialDownloadMeta {
+    url: String,
+    total: u64,
 }
 
 #[derive(Deserialize)]
@@ -313,6 +340,60 @@ mod tests {
         let fallback = [GhAsset { name: "Vxray_setup.exe".into(), browser_download_url: "b".into(), size: 2 }];
         assert_eq!(pick_asset_for(&fallback, "windows", "x86_64", false, false).unwrap().name, "Vxray_setup.exe");
     }
+
+    #[test]
+    fn sanitize_filename_strips_query_and_traversal() {
+        assert_eq!(
+            clean_filename_from_url("https://github.com/Official-V/Vxray/releases/download/v2.3/Vxray_2.3_x64-setup.exe?token=abc"),
+            "Vxray_2.3_x64-setup.exe"
+        );
+        assert_eq!(
+            clean_filename_from_url("https://example.com/..%2Fevil/installer.exe#frag"),
+            "installer.exe"
+        );
+        assert_eq!(clean_filename_from_url("https://example.com/"), "vxray-installer.exe");
+    }
+
+    #[test]
+    fn validate_installer_rejects_html_and_truncated_files() {
+        let tmp = std::env::temp_dir().join("vxray_update_validate_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let html_file = tmp.join("fake-setup.exe");
+        let mut fake_html = b"<html><body>502 Bad Gateway</body></html>".to_vec();
+        fake_html.resize((MIN_VALID_INSTALLER_BYTES + 16) as usize, b' ');
+        std::fs::write(&html_file, &fake_html).unwrap();
+        #[cfg(windows)]
+        assert!(validate_installer_file(&html_file, None).is_err());
+
+        let valid_pe = tmp.join("valid-setup.exe");
+        let mut mz = vec![0u8; (MIN_VALID_INSTALLER_BYTES + 64) as usize];
+        mz[0] = b'M';
+        mz[1] = b'Z';
+        std::fs::write(&valid_pe, &mz).unwrap();
+        assert!(validate_installer_file(&valid_pe, Some(mz.len() as u64)).is_ok());
+        // Mismatched expected size must fail
+        assert!(validate_installer_file(&valid_pe, Some(mz.len() as u64 + 1024)).is_err());
+
+        let tiny = tmp.join("tiny-setup.exe");
+        std::fs::write(&tiny, b"MZtiny").unwrap();
+        assert!(validate_installer_file(&tiny, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn download_cmd_watch_updates_with_zero_subscribers() {
+        let gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = DOWNLOAD_CMD.send_replace((gen, DL_RUNNING));
+        let rx = DOWNLOAD_CMD.subscribe();
+        assert_eq!(*rx.borrow(), (gen, DL_RUNNING));
+        let _ = DOWNLOAD_CMD.send_replace((gen, DL_PAUSED));
+        assert_eq!(*rx.borrow(), (gen, DL_PAUSED));
+        let _ = DOWNLOAD_CMD.send_replace((gen, DL_CANCELLED));
+        assert_eq!(*rx.borrow(), (gen, DL_CANCELLED));
+    }
 }
 
 fn local_proxy_alive() -> bool {
@@ -468,32 +549,346 @@ fn parse_content_range_total(header_val: Option<&reqwest::header::HeaderValue>) 
     total_str.trim().parse::<u64>().ok()
 }
 
+fn clean_filename_from_url(url: &str) -> String {
+    let raw_name = url.rsplit('/').next().unwrap_or("");
+    let stripped = raw_name
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let safe: String = stripped
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if safe.is_empty() || safe == "." || safe == ".." || safe.starts_with('.') {
+        if cfg!(windows) {
+            "vxray-installer.exe".to_string()
+        } else {
+            "vxray-installer".to_string()
+        }
+    } else {
+        safe
+    }
+}
+
+fn part_and_meta_paths(dest: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let base = dest.to_string_lossy();
+    (
+        std::path::PathBuf::from(format!("{base}.part")),
+        std::path::PathBuf::from(format!("{base}.meta.json")),
+    )
+}
+
+fn read_partial_meta(meta_path: &std::path::Path) -> Option<PartialDownloadMeta> {
+    let bytes = std::fs::read(meta_path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_partial_meta(meta_path: &std::path::Path, url: &str, total: u64) {
+    let meta = PartialDownloadMeta {
+        url: url.to_string(),
+        total,
+    };
+    if let Ok(bytes) = serde_json::to_vec(&meta) {
+        let _ = std::fs::write(meta_path, bytes);
+    }
+}
+
+fn validate_installer_file(path: &std::path::Path, expected_size: Option<u64>) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|_| "installer file is missing".to_string())?;
+    let size = meta.len();
+    if size < MIN_VALID_INSTALLER_BYTES {
+        return Err("downloaded installer is incomplete or corrupted".to_string());
+    }
+    if let Some(exp) = expected_size.filter(|&n| n >= MIN_VALID_INSTALLER_BYTES) {
+        if size != exp {
+            return Err(format!(
+                "downloaded size mismatch ({} / {} bytes)",
+                size, exp
+            ));
+        }
+    }
+
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("cannot read installer: {e}"))?;
+    let mut header = [0u8; 8];
+    let n = f.read(&mut header).map_err(|e| format!("cannot read installer: {e}"))?;
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+
+    #[cfg(windows)]
+    {
+        if lower.ends_with(".exe") && (n < 2 || &header[..2] != b"MZ") {
+            return Err("downloaded file is not a valid Windows installer".to_string());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if lower.ends_with(".appimage") && (n < 4 || &header[..4] != b"\x7fELF") {
+            return Err("downloaded file is not a valid AppImage binary".to_string());
+        }
+        if lower.ends_with(".deb") && (n < 8 || &header[..8] != b"!<arch>\n") {
+            return Err("downloaded file is not a valid .deb package".to_string());
+        }
+    }
+    let _ = (n, lower, header);
+    Ok(())
+}
+
+fn emit_progress(app: &AppHandle, progress: DownloadProgress) {
+    let _ = app.emit("update-download-progress", progress);
+}
+
 #[tauri::command]
-pub async fn download_update(app: AppHandle, url: String) -> Result<String, String> {
+pub fn get_update_download_state(url: String, expected_size: Option<u64>) -> DownloadProgress {
+    let filename = clean_filename_from_url(&url);
+    if url.is_empty() {
+        return DownloadProgress {
+            state: "idle".to_string(),
+            filename,
+            ..Default::default()
+        };
+    }
+
+    let dest = update_temp_dir().join(&filename);
+    let (part_path, meta_path) = part_and_meta_paths(&dest);
+    let (_, active_cmd) = *DOWNLOAD_CMD.borrow();
+
+    // Check if an already-completed, valid installer is ready on disk
+    if active_cmd != DL_RUNNING && dest.exists() && validate_installer_file(&dest, expected_size).is_ok() {
+        let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        return DownloadProgress {
+            state: "completed".to_string(),
+            downloaded: size,
+            total: size,
+            percent: 100,
+            speed_bps: 0,
+            eta_secs: Some(0),
+            route: String::new(),
+            filename,
+            file_path: Some(dest.to_string_lossy().into_owned()),
+            error: None,
+        };
+    }
+
+    // Check if a resumable `.part` file exists for this exact URL
+    if part_path.exists() {
+        let meta = read_partial_meta(&meta_path);
+        let url_matches = meta.as_ref().map(|m| m.url == url).unwrap_or(false);
+        if url_matches {
+            let downloaded = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+            let total = meta
+                .as_ref()
+                .map(|m| m.total)
+                .filter(|&t| t > 0)
+                .or(expected_size)
+                .unwrap_or(0);
+            if downloaded > 0 {
+                let percent = if total > 0 {
+                    downloaded.min(total) * 100 / total
+                } else {
+                    0
+                };
+                return DownloadProgress {
+                    state: if active_cmd == DL_RUNNING {
+                        "downloading".to_string()
+                    } else {
+                        "paused".to_string()
+                    },
+                    downloaded,
+                    total,
+                    percent,
+                    speed_bps: 0,
+                    eta_secs: None,
+                    route: String::new(),
+                    filename,
+                    file_path: None,
+                    error: None,
+                };
+            }
+        }
+    }
+
+    DownloadProgress {
+        state: "idle".to_string(),
+        downloaded: 0,
+        total: expected_size.unwrap_or(0),
+        percent: 0,
+        speed_bps: 0,
+        eta_secs: None,
+        route: String::new(),
+        filename,
+        file_path: None,
+        error: None,
+    }
+}
+
+#[tauri::command]
+pub fn pause_update_download() -> Result<(), String> {
+    let gen = DOWNLOAD_GEN.load(Ordering::SeqCst);
+    let _ = DOWNLOAD_CMD.send_replace((gen, DL_PAUSED));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_update_download(app: AppHandle, url: Option<String>) -> Result<(), String> {
+    let gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = DOWNLOAD_CMD.send_replace((gen, DL_CANCELLED));
+
+    if let Some(u) = url.filter(|s| !s.is_empty()) {
+        let filename = clean_filename_from_url(&u);
+        let dest = update_temp_dir().join(&filename);
+        let (part_path, meta_path) = part_and_meta_paths(&dest);
+        let _ = std::fs::remove_file(&part_path);
+        let _ = std::fs::remove_file(&meta_path);
+        let _ = std::fs::remove_file(&dest);
+        emit_progress(
+            &app,
+            DownloadProgress {
+                state: "cancelled".to_string(),
+                filename,
+                ..Default::default()
+            },
+        );
+    } else {
+        cleanup_old_installer();
+        emit_progress(
+            &app,
+            DownloadProgress {
+                state: "cancelled".to_string(),
+                ..Default::default()
+            },
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_update(
+    app: AppHandle,
+    url: String,
+    expected_size: Option<u64>,
+) -> Result<String, String> {
     if url.is_empty() {
         return Err("no download URL for this release".into());
     }
-    let raw_name = url.rsplit('/').next().unwrap_or("vxray-installer");
-    let clean_name = raw_name
-        .split(['?', '#'])
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("vxray-installer");
-    let dest = update_temp_dir().join(clean_name);
-    if dest.exists() {
+
+    let filename = clean_filename_from_url(&url);
+    let dest = update_temp_dir().join(&filename);
+    let (part_path, meta_path) = part_and_meta_paths(&dest);
+
+    // If a verified completed installer already sits on disk, hand it right back
+    if dest.exists() && validate_installer_file(&dest, expected_size).is_ok() {
+        let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        let path_str = dest.to_string_lossy().into_owned();
+        emit_progress(
+            &app,
+            DownloadProgress {
+                state: "completed".to_string(),
+                downloaded: size,
+                total: size,
+                percent: 100,
+                speed_bps: 0,
+                eta_secs: Some(0),
+                route: String::new(),
+                filename,
+                file_path: Some(path_str.clone()),
+                error: None,
+            },
+        );
+        return Ok(path_str);
+    } else if dest.exists() {
+        // Remove invalid/stale final artifact before starting fresh
         let _ = std::fs::remove_file(&dest);
+    }
+
+    // Start a brand-new active download generation (cancels any overlapping download cleanly)
+    let my_gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = DOWNLOAD_CMD.send_replace((my_gen, DL_RUNNING));
+    let mut cmd_rx = DOWNLOAD_CMD.subscribe();
+
+    // Resume existing `.part` if it matches this exact URL; otherwise start clean
+    let mut total: u64 = expected_size.unwrap_or(0);
+    let mut downloaded: u64 = 0;
+    if part_path.exists() {
+        let meta = read_partial_meta(&meta_path);
+        if meta.as_ref().map(|m| m.url == url).unwrap_or(false) {
+            downloaded = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+            if total == 0 {
+                total = meta.as_ref().map(|m| m.total).unwrap_or(0);
+            }
+            if total > 0 && downloaded > total {
+                downloaded = 0;
+                let _ = std::fs::remove_file(&part_path);
+            }
+        } else {
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&meta_path);
+        }
     }
 
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
-    let mut downloaded: u64 = 0;
-    let mut total: u64 = 0;
-    let mut last_percent: u64 = 0;
-    let mut use_proxy = false;
+    // Prefer the active local Vxray proxy first when connected (avoids ISP throttling on
+    // GitHub's release CDN) and automatically fail over to direct if proxy stalls/drops.
+    let mut use_proxy = local_proxy_alive();
     let mut last_err = String::new();
+    let mut ewma_speed_bps: f64 = 0.0;
 
-    for attempt in 0..4 {
+    let check_signal = |rx: &tokio::sync::watch::Receiver<(u64, u8)>| -> Option<u8> {
+        let (g, st) = *rx.borrow();
+        if g != my_gen {
+            return Some(DL_CANCELLED);
+        }
+        if st == DL_PAUSED || st == DL_CANCELLED {
+            Some(st)
+        } else {
+            None
+        }
+    };
+
+    emit_progress(
+        &app,
+        DownloadProgress {
+            state: "downloading".to_string(),
+            downloaded,
+            total,
+            percent: if total > 0 { downloaded.min(total) * 100 / total } else { 0 },
+            speed_bps: 0,
+            eta_secs: None,
+            route: if use_proxy { "proxy".into() } else { "direct".into() },
+            filename: filename.clone(),
+            file_path: None,
+            error: None,
+        },
+    );
+
+    for attempt in 0..8u32 {
+        if let Some(sig) = check_signal(&cmd_rx) {
+            if sig == DL_PAUSED {
+                emit_progress(
+                    &app,
+                    DownloadProgress {
+                        state: "paused".to_string(),
+                        downloaded,
+                        total,
+                        percent: if total > 0 { downloaded.min(total) * 100 / total } else { 0 },
+                        speed_bps: 0,
+                        eta_secs: None,
+                        route: if use_proxy { "proxy".into() } else { "direct".into() },
+                        filename: filename.clone(),
+                        file_path: None,
+                        error: None,
+                    },
+                );
+                return Err("PAUSED".to_string());
+            }
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&meta_path);
+            return Err("CANCELLED".to_string());
+        }
+
+        let route_label = if use_proxy { "proxy" } else { "direct" }.to_string();
         let client = build_download_client(use_proxy)?;
         let mut req = client
             .get(&url)
@@ -502,29 +897,71 @@ pub async fn download_update(app: AppHandle, url: String) -> Result<String, Stri
             req = req.header(reqwest::header::RANGE, format!("bytes={}-", downloaded));
         }
 
-        let resp = match req.send().await {
+        let send_fut = req.send();
+        let resp_res = tokio::select! {
+            r = send_fut => Some(r),
+            _ = async {
+                loop {
+                    if check_signal(&cmd_rx).is_some() { break; }
+                    if cmd_rx.changed().await.is_err() { break; }
+                }
+            } => None,
+        };
+
+        let Some(resp_result) = resp_res else {
+            continue;
+        };
+
+        let resp = match resp_result {
             Ok(r) => r,
             Err(e) => {
                 last_err = format!("network error: {e}");
-                if !use_proxy && local_proxy_alive() {
-                    use_proxy = true;
-                } else if use_proxy && attempt >= 1 {
-                    use_proxy = false;
+                use_proxy = if use_proxy { false } else { local_proxy_alive() };
+                let backoff_ms = (500u64 * (attempt as u64 + 1)).min(3000);
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                    _ = cmd_rx.changed() => {}
                 }
-                tokio::time::sleep(Duration::from_millis(400)).await;
                 continue;
             }
         };
 
         let status = resp.status();
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && downloaded > 0 {
-            // Reset partial offset if server rejects range
+            if total > 0 && downloaded >= total {
+                // Already fully downloaded in `.part` — jump to verification!
+                break;
+            }
             downloaded = 0;
-            let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(&part_path);
             continue;
         }
         if !status.is_success() {
-            return Err(format!("download failed: HTTP {}", status));
+            last_err = format!("download failed: HTTP {}", status);
+            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                use_proxy = if use_proxy { false } else { local_proxy_alive() };
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(900)) => {}
+                    _ = cmd_rx.changed() => {}
+                }
+                continue;
+            }
+            emit_progress(
+                &app,
+                DownloadProgress {
+                    state: "error".to_string(),
+                    downloaded,
+                    total,
+                    percent: if total > 0 { downloaded.min(total) * 100 / total } else { 0 },
+                    speed_bps: 0,
+                    eta_secs: None,
+                    route: route_label,
+                    filename: filename.clone(),
+                    file_path: None,
+                    error: Some(last_err.clone()),
+                },
+            );
+            return Err(last_err);
         }
 
         let is_partial = status == reqwest::StatusCode::PARTIAL_CONTENT && downloaded > 0;
@@ -538,235 +975,480 @@ pub async fn download_update(app: AppHandle, url: String) -> Result<String, Stri
             }
         } else {
             downloaded = 0;
-            total = resp.content_length().unwrap_or(0);
+            total = resp.content_length().or(expected_size).unwrap_or(0);
         }
+        write_partial_meta(&meta_path, &url, total);
 
         let mut file = if is_partial {
             tokio::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&dest)
+                .open(&part_path)
                 .await
                 .map_err(|e| format!("cannot write to temp folder: {e}"))?
         } else {
-            tokio::fs::File::create(&dest)
+            tokio::fs::File::create(&part_path)
                 .await
                 .map_err(|e| format!("cannot write to temp folder: {e}"))?
         };
 
         let mut stream = resp.bytes_stream();
         let mut stream_err: Option<String> = None;
-        while let Some(chunk_res) = stream.next().await {
-            match chunk_res {
-                Ok(chunk) => {
-                    file.write_all(&chunk)
-                        .await
-                        .map_err(|e| format!("disk write failed: {e}"))?;
-                    downloaded = downloaded.saturating_add(chunk.len() as u64);
-                    let percent = if total > 0 {
-                        downloaded.min(total) * 100 / total
-                    } else {
-                        0
-                    };
-                    if percent != last_percent || total == 0 {
-                        last_percent = percent;
-                        let _ = app.emit(
-                            "update-download-progress",
+        let mut paused_or_cancelled: Option<u8> = None;
+        let mut last_emit = Instant::now();
+        let mut window_start = Instant::now();
+        let mut window_bytes: u64 = 0;
+
+        loop {
+            if let Some(sig) = check_signal(&cmd_rx) {
+                paused_or_cancelled = Some(sig);
+                break;
+            }
+
+            let next_chunk = tokio::select! {
+                res = tokio::time::timeout(Duration::from_secs(15), stream.next()) => Some(res),
+                _ = async {
+                    loop {
+                        if check_signal(&cmd_rx).is_some() { break; }
+                        if cmd_rx.changed().await.is_err() { break; }
+                    }
+                } => None,
+            };
+
+            let Some(timed) = next_chunk else {
+                paused_or_cancelled = check_signal(&cmd_rx).or(Some(DL_CANCELLED));
+                break;
+            };
+
+            match timed {
+                Ok(Some(Ok(chunk))) => {
+                    if let Err(e) = file.write_all(&chunk).await {
+                        stream_err = Some(format!("disk write failed: {e}"));
+                        break;
+                    }
+                    let n = chunk.len() as u64;
+                    downloaded = downloaded.saturating_add(n);
+                    window_bytes = window_bytes.saturating_add(n);
+
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(last_emit);
+                    if elapsed >= Duration::from_millis(150) || (total > 0 && downloaded >= total) {
+                        let win_secs = now.duration_since(window_start).as_secs_f64();
+                        if win_secs >= 0.25 {
+                            let inst_speed = window_bytes as f64 / win_secs;
+                            ewma_speed_bps = if ewma_speed_bps <= 1.0 {
+                                inst_speed
+                            } else {
+                                ewma_speed_bps * 0.65 + inst_speed * 0.35
+                            };
+                            window_start = now;
+                            window_bytes = 0;
+                        }
+                        let speed_bps = ewma_speed_bps.max(0.0) as u64;
+                        let percent = if total > 0 {
+                            downloaded.min(total) * 100 / total
+                        } else {
+                            0
+                        };
+                        let eta_secs = if total > downloaded && speed_bps > 1024 {
+                            Some((total - downloaded) / speed_bps)
+                        } else {
+                            None
+                        };
+                        emit_progress(
+                            &app,
                             DownloadProgress {
+                                state: "downloading".to_string(),
                                 downloaded,
                                 total,
                                 percent,
+                                speed_bps,
+                                eta_secs,
+                                route: route_label.clone(),
+                                filename: filename.clone(),
+                                file_path: None,
+                                error: None,
                             },
                         );
+                        last_emit = now;
                     }
                 }
-                Err(e) => {
+                Ok(Some(Err(e))) => {
                     stream_err = Some(format!("download interrupted: {e}"));
+                    break;
+                }
+                Ok(None) => {
+                    // Clean EOF
+                    break;
+                }
+                Err(_) => {
+                    stream_err = Some("connection stalled, retrying...".to_string());
                     break;
                 }
             }
         }
 
-        file.flush().await.map_err(|e| e.to_string())?;
+        let _ = file.flush().await;
+        drop(file);
+
+        if let Some(sig) = paused_or_cancelled {
+            if sig == DL_PAUSED {
+                emit_progress(
+                    &app,
+                    DownloadProgress {
+                        state: "paused".to_string(),
+                        downloaded,
+                        total,
+                        percent: if total > 0 { downloaded.min(total) * 100 / total } else { 0 },
+                        speed_bps: 0,
+                        eta_secs: None,
+                        route: route_label,
+                        filename: filename.clone(),
+                        file_path: None,
+                        error: None,
+                    },
+                );
+                return Err("PAUSED".to_string());
+            }
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&meta_path);
+            return Err("CANCELLED".to_string());
+        }
 
         if let Some(err) = stream_err {
             last_err = err;
-            if !use_proxy && local_proxy_alive() {
-                use_proxy = true;
+            // Toggle proxy vs direct on stall/drop while preserving every downloaded byte in `.part`
+            use_proxy = if use_proxy { false } else { local_proxy_alive() };
+            let backoff_ms = (500u64 * (attempt as u64 + 1)).min(3000);
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                _ = cmd_rx.changed() => {}
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
             continue;
         }
 
         if total == 0 || downloaded >= total {
-            return Ok(dest.to_string_lossy().into_owned());
+            break;
         }
 
-        last_err = "download incomplete".to_string();
-        if !use_proxy && local_proxy_alive() {
-            use_proxy = true;
+        last_err = "download incomplete, resuming...".to_string();
+        use_proxy = if use_proxy { false } else { local_proxy_alive() };
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(600)) => {}
+            _ = cmd_rx.changed() => {}
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
-    let _ = std::fs::remove_file(&dest);
-    Err(if last_err.is_empty() {
-        "download failed".to_string()
-    } else {
-        last_err
-    })
+    // Verify integrity before moving `.part` into final installer path
+    let final_size = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    if final_size == 0 || (total > 0 && final_size < total) {
+        let msg = if last_err.is_empty() {
+            "download incomplete — click Resume to continue".to_string()
+        } else {
+            last_err
+        };
+        emit_progress(
+            &app,
+            DownloadProgress {
+                state: "error".to_string(),
+                downloaded: final_size,
+                total,
+                percent: if total > 0 { final_size.min(total) * 100 / total } else { 0 },
+                speed_bps: 0,
+                eta_secs: None,
+                route: if use_proxy { "proxy".into() } else { "direct".into() },
+                filename: filename.clone(),
+                file_path: None,
+                error: Some(msg.clone()),
+            },
+        );
+        return Err(msg);
+    }
+
+    emit_progress(
+        &app,
+        DownloadProgress {
+            state: "verifying".to_string(),
+            downloaded: final_size,
+            total: total.max(final_size),
+            percent: 100,
+            speed_bps: 0,
+            eta_secs: Some(0),
+            route: if use_proxy { "proxy".into() } else { "direct".into() },
+            filename: filename.clone(),
+            file_path: None,
+            error: None,
+        },
+    );
+
+    let check_expected = if total > 0 { Some(total) } else { expected_size };
+    if let Err(e) = validate_installer_file(&part_path, check_expected) {
+        // Corrupt file cannot be resumed safely — wipe `.part` so Retry starts clean
+        let _ = std::fs::remove_file(&part_path);
+        let _ = std::fs::remove_file(&meta_path);
+        emit_progress(
+            &app,
+            DownloadProgress {
+                state: "error".to_string(),
+                downloaded: 0,
+                total,
+                percent: 0,
+                speed_bps: 0,
+                eta_secs: None,
+                route: if use_proxy { "proxy".into() } else { "direct".into() },
+                filename: filename.clone(),
+                file_path: None,
+                error: Some(e.clone()),
+            },
+        );
+        return Err(e);
+    }
+
+    if dest.exists() {
+        let _ = std::fs::remove_file(&dest);
+    }
+    if let Err(e) = std::fs::rename(&part_path, &dest) {
+        // Cross-device or antivirus brief lock fallback: copy then remove `.part`
+        std::fs::copy(&part_path, &dest)
+            .map_err(|ce| format!("failed to finalize installer ({e}; {ce})"))?;
+        let _ = std::fs::remove_file(&part_path);
+    }
+    let _ = std::fs::remove_file(&meta_path);
+
+    let _ = DOWNLOAD_CMD.send_replace((my_gen, DL_IDLE));
+    let path_str = dest.to_string_lossy().into_owned();
+    emit_progress(
+        &app,
+        DownloadProgress {
+            state: "completed".to_string(),
+            downloaded: final_size,
+            total: final_size,
+            percent: 100,
+            speed_bps: 0,
+            eta_secs: Some(0),
+            route: if use_proxy { "proxy".into() } else { "direct".into() },
+            filename,
+            file_path: Some(path_str.clone()),
+            error: None,
+        },
+    );
+    Ok(path_str)
 }
 
-// Launch the installer and get out of its way. This is the "restart" half of the update:
-// the new setup.exe installs over the running app, which means the running app has to be
-// gone first or the installer would hit locked files.
+// Launch the installer cleanly outside our Job Object and exit smoothly so NSIS can
+// replace the installed files without colliding with locked binaries or crashing the UI.
 #[tauri::command]
 pub async fn install_update(
+    app: AppHandle,
     core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+    settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
     path: String,
 ) -> Result<(), String> {
-    let installer = std::path::Path::new(&path);
-    if !installer.exists() {
-        return Err("installer file is missing".into());
+    let installer = std::path::PathBuf::from(&path);
+    validate_installer_file(&installer, None)?;
+
+    // Flush settings and usage stats cleanly before teardown so zero user data is ever lost.
+    if let Ok(s) = settings.lock() {
+        let _ = s.save();
+        s.flush_stats_if_dirty();
     }
 
-    // The system proxy and the cores must be released before we die: leaving
-    // 127.0.0.1:2080 as the user's proxy with nothing listening on it strands the
-    // machine without internet until the new app starts, and a live sing-box keeps a
-    // lock on the files the installer is about to replace.
-    {
+    // Release proxy, routes, and core locks on a blocking thread so the UI IPC thread stays responsive.
+    let (core_p, tracker_p, tun_p, bin_dir) = {
         let mut c = core.lock().unwrap();
         c.clear_proxy_if(true);
-        if let Some(mut p) = c.take_core_process() {
+        c.clear_server_host_route();
+        (
+            c.take_core_process(),
+            c.take_tracker_process(),
+            c.take_tun_process(),
+            c.bin_dir.clone(),
+        )
+    };
+    let _ = bin_dir;
+
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Some(mut p) = core_p {
             let _ = p.kill();
             let _ = p.wait();
         }
-        if let Some(mut p) = c.take_tracker_process() {
+        if let Some(mut p) = tracker_p {
             let _ = p.kill();
             let _ = p.wait();
         }
-        if let Some(mut p) = c.take_tun_process() {
+        if let Some(mut p) = tun_p {
             let _ = p.kill();
             let _ = p.wait();
         }
-        // Catch-all for a core child that is not behind one of the handles above: the
-        // latency-test core, and any ping helper it spawned. These hold an image lock on
-        // bin/sing-box.exe too, and the installer replaces that file.
+    })
+    .await;
+    {
+        let c = core.lock().unwrap();
         c.kill_all_cores();
     }
 
-    #[cfg(windows)]
-    {
-        // setup.exe is manifested to require admin. When we are already elevated -- which
-        // is the state every TUN user is in -- ShellExecuteW launches it as a *direct
-        // child*, and a child of this process belongs to its kill-on-close job object
-        // (main.rs). We would exit 600ms later and take the installer down with us.
-        // Breaking away from the job first is what keeps the installer alive past our exit;
-        // it only fails when we are not elevated, in which case the shell has to elevate
-        // for us and the elevated process is created by the Application Information
-        // service rather than as our child -- already outside the job.
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
-        let spawned = std::process::Command::new(installer)
-            .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW)
-            .spawn();
-        if spawned.is_err() {
-            // Not elevated: let the shell put up the UAC prompt.
+    // Mark handoff and disable KILL_ON_JOB_CLOSE on our Windows Job Object BEFORE launching
+    // the installer. Previously, when Vxray ran elevated or inside an outer job blocking
+    // CREATE_BREAKAWAY_FROM_JOB, ShellExecuteW spawned setup.exe as a direct child inside our
+    // job and `std::process::exit(0)` immediately killed setup.exe mid-launch!
+    crate::HANDING_OFF_TO_ELEVATED.store(true, Ordering::SeqCst);
+    crate::set_job_kill_on_close(false);
+
+    let installer_clone = installer.clone();
+    let launch_res: Result<(), String> = tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
             use std::os::windows::ffi::OsStrExt;
-            let wide: Vec<u16> = installer
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+            let parent_dir = installer_clone.parent().map(|p| p.to_path_buf());
+            let already_admin = crate::core::manager::CoreManager::is_admin();
+
+            if already_admin {
+                // Already elevated: launch GUI NSIS installer directly (NEVER pass CREATE_NO_WINDOW
+                // to a GUI setup executable!) broken away from any job object.
+                let mut cmd = std::process::Command::new(&installer_clone);
+                if let Some(ref dir) = parent_dir {
+                    cmd.current_dir(dir);
+                }
+                if cmd
+                    .creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS)
+                    .spawn()
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+
+            // Use ShellExecuteW ("open" when already elevated, "runas" when elevation is needed)
+            // on a clean COM apartment that is always properly uninitialized on exit.
+            let wide: Vec<u16> = installer_clone
                 .as_os_str()
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            unsafe {
-                let _ = windows_sys::Win32::System::Com::CoInitializeEx(
+            let dir_wide: Option<Vec<u16>> = parent_dir
+                .as_ref()
+                .map(|p| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect());
+            let verb_str = if already_admin { "open" } else { "runas" };
+            let verb_wide: Vec<u16> = std::ffi::OsStr::new(verb_str)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+
+            let hinst = unsafe {
+                let com_hr = windows_sys::Win32::System::Com::CoInitializeEx(
                     std::ptr::null(),
                     (windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED
                         | windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE) as u32,
                 );
-                let hinst = windows_sys::Win32::UI::Shell::ShellExecuteW(
+                let res = windows_sys::Win32::UI::Shell::ShellExecuteW(
                     0 as isize,
-                    windows_sys::w!("runas"),
+                    verb_wide.as_ptr(),
                     wide.as_ptr(),
                     std::ptr::null(),
-                    std::ptr::null(),
+                    dir_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
                     windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
                 );
-                // ShellExecuteW returns a pseudo-HINSTANCE; a value of 32 or less is an
-                // error code (the user declining UAC, or AV quarantining the file). The
-                // proxy is already cleared, so report it rather than leaving the machine
-                // dark and quitting anyway.
-                if hinst as usize <= 32 {
-                    return Err(format!(
-                        "could not start the installer (error {})",
-                        hinst as usize
-                    ));
+                if com_hr >= 0 {
+                    windows_sys::Win32::System::Com::CoUninitialize();
                 }
-            }
-        }
-    }
+                res
+            };
 
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let path_lower = installer.to_string_lossy().to_ascii_lowercase();
-        if path_lower.ends_with(".appimage") {
-            let _ = std::fs::set_permissions(installer, std::fs::Permissions::from_mode(0o755));
-            let mut launch_target = installer.to_path_buf();
-            if let Some(current_appimage) = std::env::var_os("APPIMAGE") {
-                let current_path = std::path::PathBuf::from(current_appimage);
-                if let Some(parent) = current_path.parent() {
-                    let staged = parent.join(format!(
-                        ".{}.new",
-                        current_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("Vxray.AppImage")
-                    ));
-                    if std::fs::copy(installer, &staged).is_ok() {
-                        let _ = std::fs::set_permissions(
-                            &staged,
-                            std::fs::Permissions::from_mode(0o755),
-                        );
-                        if std::fs::rename(&staged, &current_path).is_ok() {
-                            launch_target = current_path;
-                        } else {
-                            let _ = std::fs::remove_file(&staged);
+            if hinst as usize <= 32 {
+                let code = hinst as usize;
+                if code == 5 || code == 1223 {
+                    return Err("Administrator permission was cancelled. Click Restart & Install to try again.".to_string());
+                }
+                return Err(format!("Could not start the installer (Windows error {code})"));
+            }
+            Ok(())
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path_lower = installer_clone.to_string_lossy().to_ascii_lowercase();
+            if path_lower.ends_with(".appimage") {
+                let _ = std::fs::set_permissions(&installer_clone, std::fs::Permissions::from_mode(0o755));
+                let mut launch_target = installer_clone.clone();
+                if let Some(current_appimage) = std::env::var_os("APPIMAGE") {
+                    let current_path = std::path::PathBuf::from(current_appimage);
+                    if let Some(parent) = current_path.parent() {
+                        let staged = parent.join(format!(
+                            ".{}.new",
+                            current_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("Vxray.AppImage")
+                        ));
+                        if std::fs::copy(&installer_clone, &staged).is_ok() {
+                            let _ = std::fs::set_permissions(
+                                &staged,
+                                std::fs::Permissions::from_mode(0o755),
+                            );
+                            if std::fs::rename(&staged, &current_path).is_ok() {
+                                launch_target = current_path;
+                            } else {
+                                let _ = std::fs::remove_file(&staged);
+                            }
                         }
                     }
                 }
+                std::process::Command::new(&launch_target)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("could not launch new AppImage: {e}"))?;
+            } else if path_lower.ends_with(".deb") {
+                let deb_res = std::process::Command::new("pkexec")
+                    .args(["dpkg", "-i"])
+                    .arg(&installer_clone)
+                    .spawn();
+                if deb_res.is_err() {
+                    let _ = std::process::Command::new("xdg-open").arg(&installer_clone).spawn();
+                }
+            } else if let Some(dir) = installer_clone.parent() {
+                let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
             }
-            let _ = std::process::Command::new(&launch_target)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| format!("could not launch new AppImage: {e}"))?;
-        } else if path_lower.ends_with(".deb") {
-            let deb_res = std::process::Command::new("pkexec")
-                .args(["dpkg", "-i"])
-                .arg(installer)
-                .spawn();
-            if deb_res.is_err() {
-                let _ = std::process::Command::new("xdg-open").arg(installer).spawn();
-            }
-        } else if let Some(dir) = installer.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+            Ok(())
         }
+
+        #[cfg(target_os = "macos")]
+        {
+            let path_lower = installer_clone.to_string_lossy().to_ascii_lowercase();
+            if path_lower.ends_with(".dmg") || path_lower.ends_with(".pkg") {
+                let _ = std::process::Command::new("open").arg(&installer_clone).spawn();
+            } else {
+                let _ = std::process::Command::new("open").arg("-R").arg(&installer_clone).spawn();
+            }
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| format!("installer launch task failed: {e}"))?;
+
+    if let Err(err) = launch_res {
+        // Handover did not happen (e.g. user clicked No on UAC) — restore job protection cleanly!
+        crate::HANDING_OFF_TO_ELEVATED.store(false, Ordering::SeqCst);
+        crate::set_job_kill_on_close(true);
+        return Err(err);
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let path_lower = installer.to_string_lossy().to_ascii_lowercase();
-        if path_lower.ends_with(".dmg") || path_lower.ends_with(".pkg") {
-            let _ = std::process::Command::new("open").arg(installer).spawn();
-        } else {
-            let _ = std::process::Command::new("open").arg("-R").arg(installer).spawn();
-        }
-    }
+    // Return Ok(()) cleanly so WebView resolves the IPC invoke without crashing, then exit gracefully
+    // on a detached thread so the NSIS installer has exclusive access to replace binaries.
+    let app_for_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(450));
+        app_for_exit.exit(0);
+        std::thread::sleep(Duration::from_millis(600));
+        std::process::exit(0);
+    });
 
-    // Give the shell a beat to spawn the installer, then quit so it can write over us.
-    std::thread::sleep(Duration::from_millis(600));
-    std::process::exit(0);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -799,7 +1481,7 @@ async fn core_version(bin_dir: &std::path::Path, exe: &str) -> Option<String> {
         .stderr(std::process::Stdio::null())
         .stdin(std::process::Stdio::null());
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let child = cmd
         .kill_on_drop(true)
         .spawn()

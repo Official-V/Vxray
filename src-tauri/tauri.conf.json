@@ -1,6 +1,6 @@
 {
   "productName": "Vxray",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "identifier": "com.vxray.app",
   "build": {
     "beforeDevCommand": "",

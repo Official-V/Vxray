@@ -3454,6 +3454,7 @@ async function refreshSubscriptions() {
 
 async function updateSingleSubscriptionCard(url, btn) {
   const svg = btn ? btn.querySelector('.sub-act-svg') : null;
+  if (btn) btn.classList.add('is-updating');
   if (svg) svg.classList.add('spin');
   try {
     await invoke('update_subscription', { url });
@@ -3462,6 +3463,7 @@ async function updateSingleSubscriptionCard(url, btn) {
   } catch (e) {
     console.error('Update failed:', e);
   } finally {
+    if (btn) btn.classList.remove('is-updating');
     if (svg) svg.classList.remove('spin');
   }
 }
@@ -6795,8 +6797,8 @@ function updateLiquidGlassMaps(dock, force = false) {
   _lgLastH = h;
   _lgLastLight = isLight;
 
-  const r = h * 0.5;
-  const bevel = Math.min(15, r * 0.85);
+  const r = Math.min(14, Math.min(w, h) * 0.5);
+  const bevel = Math.min(11, r * 0.85);
 
   const dispCanvas = document.createElement('canvas');
   dispCanvas.width = w;
@@ -6815,6 +6817,7 @@ function updateLiquidGlassMaps(dock, force = false) {
   const halfW = w * 0.5;
   const halfH = h * 0.5;
   const innerHalfW = Math.max(0, halfW - r);
+  const innerHalfH = Math.max(0, halfH - r);
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -6822,14 +6825,31 @@ function updateLiquidGlassMaps(dock, force = false) {
       const px = (x + 0.5) - halfW;
       const py = (y + 0.5) - halfH;
 
-      // Exact stadium (capsule) signed distance & outward normal
-      const clampedX = Math.max(-innerHalfW, Math.min(innerHalfW, px));
-      const vx = px - clampedX;
-      const vy = py;
-      const distFromSpine = Math.hypot(vx, vy);
-      const distFromEdge = r - distFromSpine;
+      // Exact rounded-rectangle SDF (14px corner radius matching Vxray cards)
+      const qx = Math.abs(px) - innerHalfW;
+      const qy = Math.abs(py) - innerHalfH;
 
-      if (distFromEdge <= 0 || distFromEdge >= bevel || distFromSpine < 0.001) {
+      let distFromEdge, nx, ny;
+      if (qx > 0 && qy > 0) {
+        const cornerDist = Math.hypot(qx, qy);
+        distFromEdge = r - cornerDist;
+        nx = (px >= 0 ? 1 : -1) * (qx / (cornerDist || 1));
+        ny = (py >= 0 ? 1 : -1) * (qy / (cornerDist || 1));
+      } else {
+        const dxEdge = halfW - Math.abs(px);
+        const dyEdge = halfH - Math.abs(py);
+        if (dxEdge < dyEdge) {
+          distFromEdge = dxEdge;
+          nx = px >= 0 ? 1 : -1;
+          ny = 0;
+        } else {
+          distFromEdge = dyEdge;
+          nx = 0;
+          ny = py >= 0 ? 1 : -1;
+        }
+      }
+
+      if (distFromEdge <= 0 || distFromEdge >= bevel) {
         dp[idx] = 128;
         dp[idx + 1] = 128;
         dp[idx + 2] = 128;
@@ -6841,11 +6861,9 @@ function updateLiquidGlassMaps(dock, force = false) {
         continue;
       }
 
-      const nx = vx / distFromSpine;
-      const ny = vy / distFromSpine;
-      // Smooth continuous convex glass bevel profile (0 at flat center -> 1 at steep outer lip)
+      // Smooth continuous convex glass bevel profile (0 at flat center -> 1 at curved lip)
       const u = 1 - distFromEdge / bevel;
-      const mag = Math.pow(Math.sin(u * Math.PI * 0.5), 1.45);
+      const mag = Math.pow(Math.sin(u * Math.PI * 0.5), 1.55);
 
       // Inward optical refraction vector encoded around neutral 128
       const dx = -nx * mag;
@@ -6855,16 +6873,16 @@ function updateLiquidGlassMaps(dock, force = false) {
       dp[idx + 2] = 128;
       dp[idx + 3] = 255;
 
-      // Pure white physical Fresnel specular rim (top-left key light + bottom-right bounce, zero painted color)
-      const rim = Math.pow(u, 2.6);
+      // Soft delicate curved Fresnel specular (never harsh white, blends smoothly like liquid glass)
+      const rim = Math.pow(u, 2.8);
       const topLeft = Math.max(0, -(nx * 0.55 + ny * 0.835));
-      const botRight = Math.max(0, nx * 0.45 + ny * 0.893) * 0.46;
-      const spec = rim * (topLeft * 0.62 + botRight * 0.36) * (isLight ? 0.45 : 0.7);
+      const botRight = Math.max(0, nx * 0.45 + ny * 0.893) * 0.4;
+      const spec = rim * (topLeft * 0.52 + botRight * 0.3) * (isLight ? 0.18 : 0.24);
       const v = Math.min(255, Math.round(255 * spec));
       sp[idx] = v;
       sp[idx + 1] = v;
       sp[idx + 2] = v;
-      sp[idx + 3] = Math.min(255, Math.round(215 * spec));
+      sp[idx + 3] = Math.min(255, Math.round(170 * spec));
     }
   }
 
@@ -6884,11 +6902,11 @@ function updateLiquidGlassMaps(dock, force = false) {
   specImg.setAttribute('href', specUrl);
   specImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', specUrl);
 
-  // Real optical chromatic dispersion across the curved glass edge (tight ±3px RGB split)
-  const baseScale = 52;
-  if (dispR) dispR.setAttribute('scale', '58');
+  // Clean crystal optical refraction with whisper-subtle micro dispersion (no blue halo over bright bars)
+  const baseScale = 31;
+  if (dispR) dispR.setAttribute('scale', '32');
   if (dispG) dispG.setAttribute('scale', String(baseScale + 0.05));
-  if (dispB) dispB.setAttribute('scale', '46');
+  if (dispB) dispB.setAttribute('scale', '30');
 
   dock.classList.add('lg-ready');
   // Nudge the SVG filter once the PNG data URLs finish decoding in WebView2
@@ -6922,7 +6940,7 @@ let stUiGeneration = 0;
 let stPhase = 'idle'; // 'idle' | 'ping' | 'download' | 'upload' | 'done'
 let stSparkSamples = [];
 
-const ST_ARC_LEN = 469.14; // 240° arc of radius 112
+const ST_ARC_LEN = 691.15; // Full 360° single circle of radius 110
 const ST_SCALE_STOPS = [0, 10, 25, 50, 100, 250, 500];
 
 function mbpsToDialRatio(mbps) {
@@ -7051,10 +7069,10 @@ function setGauge(mbps, pushSample = false) {
 
   const tip = document.getElementById('st-dial-tip');
   if (tip) {
-    const deg = 150 + 240 * ratio;
+    const deg = -90 + 360 * ratio;
     const rad = (deg * Math.PI) / 180;
-    tip.setAttribute('cx', (160 + 112 * Math.cos(rad)).toFixed(2));
-    tip.setAttribute('cy', (152 + 112 * Math.sin(rad)).toFixed(2));
+    tip.setAttribute('cx', (130 + 110 * Math.cos(rad)).toFixed(2));
+    tip.setAttribute('cy', (130 + 110 * Math.sin(rad)).toFixed(2));
     tip.setAttribute('opacity', val > 0.05 ? '1' : '0');
   }
 

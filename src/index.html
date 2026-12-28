@@ -100,18 +100,18 @@
 
     <!-- Main Content -->
     <main class="main-content">
-      <!-- iOS 26 Liquid Glass Optical Refraction Filter (Convex Bevel Lens + Real RGB Chromatic Dispersion) -->
+      <!-- iOS 26 Liquid Glass Optical Refraction Filter (Rounded-Rect Convex Bevel + Natural Crystal Dispersion) -->
       <svg id="vxray-liquid-glass-svg" style="position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;" aria-hidden="true">
         <defs>
           <filter id="vxray-liquid-glass" x="0%" y="0%" width="100%" height="100%" filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="2.1" edgeMode="duplicate" result="softBg" />
+            <feGaussianBlur in="SourceGraphic" stdDeviation="2.5" edgeMode="duplicate" result="softBg" />
             <feImage id="vxray-lg-disp-img" x="0" y="0" width="380" height="44" preserveAspectRatio="none" result="dispMap" />
-            <!-- True optical chromatic dispersion: R / G / B bend at distinct refractive indices along the curved glass rim -->
-            <feDisplacementMap id="vxray-lg-disp-r" in="softBg" in2="dispMap" scale="58" xChannelSelector="R" yChannelSelector="G" result="dispR" />
+            <!-- Ultra-clean optical refraction with whisper-subtle micro dispersion (no harsh electric blue halo over bright bars) -->
+            <feDisplacementMap id="vxray-lg-disp-r" in="softBg" in2="dispMap" scale="32" xChannelSelector="R" yChannelSelector="G" result="dispR" />
             <feColorMatrix in="dispR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanR" />
-            <feDisplacementMap id="vxray-lg-disp-g" in="softBg" in2="dispMap" scale="52" xChannelSelector="R" yChannelSelector="G" result="dispG" />
+            <feDisplacementMap id="vxray-lg-disp-g" in="softBg" in2="dispMap" scale="31" xChannelSelector="R" yChannelSelector="G" result="dispG" />
             <feColorMatrix in="dispG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="chanG" />
-            <feDisplacementMap id="vxray-lg-disp-b" in="softBg" in2="dispMap" scale="46" xChannelSelector="R" yChannelSelector="G" result="dispB" />
+            <feDisplacementMap id="vxray-lg-disp-b" in="softBg" in2="dispMap" scale="30" xChannelSelector="R" yChannelSelector="G" result="dispB" />
             <feColorMatrix in="dispB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="chanB" />
             <feBlend in="chanR" in2="chanG" mode="screen" result="rgMix" />
             <feBlend in="rgMix" in2="chanB" mode="screen" result="chromaMix" />
@@ -710,36 +710,35 @@
   </div>
 
   <div class="speedtest-container" id="speedtest-container" data-phase="idle">
-    <!-- Minimalist Pure-White Glowing Dial -->
+    <!-- Single Unified Pure-White Glowing Circle -->
     <div class="st-stage">
       <div class="st-dial-shell">
-        <svg class="st-dial-svg" viewBox="0 0 320 270" aria-hidden="true">
+        <svg class="st-dial-svg" viewBox="0 0 260 260" aria-hidden="true">
           <defs>
-            <linearGradient id="st-arc-grad-white" x1="0%" y1="100%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="currentColor" stop-opacity="0.38" />
-              <stop offset="55%" stop-color="currentColor" stop-opacity="0.82" />
+            <linearGradient id="st-arc-grad-white" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="currentColor" stop-opacity="0.45" />
+              <stop offset="55%" stop-color="currentColor" stop-opacity="0.88" />
               <stop offset="100%" stop-color="currentColor" stop-opacity="1" />
             </linearGradient>
           </defs>
-          <!-- Clean 240° track arc (r=112, arc length = 469.14) -->
-          <path class="st-dial-track" d="M 63.0 208 A 112 112 0 1 1 257.0 208" />
-          <!-- Active glowing white arc -->
-          <path class="st-dial-progress" id="st-gauge-fill" d="M 63.0 208 A 112 112 0 1 1 257.0 208" stroke-dasharray="469.14" stroke-dashoffset="469.14" />
+          <!-- Single clean 360° circle (r=110, circumference = 691.15) -->
+          <circle class="st-dial-track" cx="130" cy="130" r="110" />
+          <!-- Active glowing white progress ring -->
+          <circle class="st-dial-progress" id="st-gauge-fill" cx="130" cy="130" r="110" transform="rotate(-90 130 130)" stroke-dasharray="691.15" stroke-dashoffset="691.15" />
           <!-- Soft luminous white orb at the leading edge -->
-          <circle class="st-dial-tip" id="st-dial-tip" cx="63.0" cy="208" r="5" opacity="0" />
+          <circle class="st-dial-tip" id="st-dial-tip" cx="130" cy="20" r="5.5" opacity="0" />
         </svg>
 
-        <!-- Center Telemetry Readout & Start Trigger -->
+        <!-- Center Start Trigger & Live Counter inside the ONE single circle -->
         <div class="st-dial-center">
           <button type="button" class="st-start-ring" id="st-btn-go-large" onclick="startSpeedTest()">
-            <span class="st-start-ring-pulse"></span>
             <span class="st-start-ring-label" id="st-start-label" data-i18n="speedtest.go">Start</span>
           </button>
 
           <div class="st-live-readout" id="st-gauge-area">
             <div class="st-speed-value" id="st-speed-value">0.00</div>
             <div class="st-speed-unit" data-i18n="speedtest.mbps">Mbps</div>
-            <canvas class="st-sparkline" id="st-sparkline" width="156" height="36"></canvas>
+            <canvas class="st-sparkline" id="st-sparkline" width="164" height="36"></canvas>
           </div>
         </div>
       </div>

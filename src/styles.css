@@ -1060,63 +1060,46 @@ html[lang="fa"] .help-modal-body .help-rtl {
   display: flex;
   align-items: center;
   padding: 13px 16px;
-  border-radius: 13px;
+  border-radius: 14px;
   cursor: grab;
-  gap: 8px;
+  gap: 9px;
   position: relative;
-  overflow: hidden;
-  background:
-    radial-gradient(240px 100px at 0% 0%, var(--ov-005), transparent 72%),
-    linear-gradient(180deg, var(--ov-004) 0%, var(--ov-002) 100%);
+  background: #0e0e0e;
   border: 1px solid var(--ov-01);
-  box-shadow:
-    0 8px 22px -12px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 var(--ov-007);
-  transition:
-    border-color 0.22s ease,
-    box-shadow 0.26s cubic-bezier(0.16, 1, 0.3, 1),
-    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-    background 0.22s ease;
+  box-shadow: inset 0 1px 0 var(--ov-006);
+  transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 
-.group-header > * {
-  position: relative;
-  z-index: 1;
-}
-
-/* Specular top light-catch hairline that expands gracefully on hover */
+/* Pure GPU-composited expanding top specular edge (scaleX + opacity -> zero layout cost) */
 .group-header::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 16%;
-  right: 16%;
+  top: -1px;
+  left: 6%;
+  right: 6%;
   height: 1px;
-  background: linear-gradient(90deg, transparent, var(--ov-022), transparent);
+  background: linear-gradient(90deg, transparent, var(--ov-045), transparent);
   pointer-events: none;
-  opacity: 0.65;
-  z-index: 2;
-  transition:
-    opacity 0.24s ease,
-    left 0.34s cubic-bezier(0.16, 1, 0.3, 1),
-    right 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+  opacity: 0.45;
+  transform: scaleX(0.32);
+  transform-origin: center;
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
 }
 
-/* Cursor-tracking luminous glass spotlight */
+/* Sleek left architectural rail indicator */
 .group-header::after {
   content: '';
   position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    260px circle at var(--plate-x, 50%) var(--plate-y, 50%),
-    var(--ov-008) 0%,
-    var(--ov-002) 45%,
-    transparent 74%
-  );
-  opacity: 0;
+  left: 0;
+  top: 50%;
+  width: 2.5px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background: var(--solid);
   pointer-events: none;
-  z-index: 0;
-  transition: opacity 0.24s ease;
+  opacity: 0.24;
+  transform: translateY(-50%) scaleY(0.72);
+  transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
 }
 
 /* Subscription Announcement Drawer Assembly (Zabooneh mechanism) */
@@ -1385,34 +1368,29 @@ html[data-theme="light"] .subscription-zabooneh.tab-open .ann-tab-label {
 }
 
 .group-header:hover {
+  background: #141414;
   border-color: var(--ov-018);
-  box-shadow:
-    0 14px 30px -12px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 var(--ov-012);
 }
 
 .group-header:hover::before {
   opacity: 1;
-  left: 4%;
-  right: 4%;
-  background: linear-gradient(90deg, transparent, var(--ov-035), transparent);
+  transform: scaleX(1);
 }
 
 .group-header:hover::after {
-  opacity: 1;
+  opacity: 0.9;
+  transform: translateY(-50%) scaleY(1);
 }
 
 html[data-theme="light"] .group-header {
-  background:
-    radial-gradient(240px 100px at 0% 0%, rgba(15, 23, 42, 0.025), transparent 72%),
-    linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  background: #ffffff;
   border-color: rgba(15, 23, 42, 0.10);
-  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.10);
 }
 
 html[data-theme="light"] .group-header:hover {
-  border-color: rgba(15, 23, 42, 0.19);
-  box-shadow: 0 10px 24px -10px rgba(15, 23, 42, 0.2);
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.20);
 }
 
 .group-chevron {
@@ -1757,74 +1735,58 @@ html[data-theme="light"] .sub-quota-bar-fill.time-healthy {
   
 }
 
-/* Server Item — Sculptural Precision Plate */
+/* Server Item — Featherweight GPU-Composited Precision Plate */
 .server-item {
   position: relative;
-  overflow: hidden;
   display: flex;
   align-items: center;
-  padding: 11px 13px;
-  background: linear-gradient(180deg, var(--ov-003) 0%, rgba(255, 255, 255, 0.012) 100%);
-  border: 1px solid var(--ov-006);
+  padding: 10px 13px;
+  background: #0b0b0b;
+  border: 1px solid var(--ov-007);
   border-radius: 13px;
   margin-bottom: 6px;
   cursor: grab;
-  gap: 14px;
+  gap: 12px;
   user-select: none;
   -webkit-user-select: none;
-  box-shadow:
-    0 4px 14px -10px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 var(--ov-005);
-  transition:
-    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 0.22s ease,
-    box-shadow 0.26s cubic-bezier(0.16, 1, 0.3, 1),
-    background 0.22s ease;
+  contain: layout style;
+  transition: background-color 0.16s ease, border-color 0.18s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.server-item > * {
-  position: relative;
-  z-index: 1;
-}
-
-/* Specular top light-catch hairline that blooms and glides outward on hover */
+/* Pure GPU-composited expanding top specular edge (zero layout/repaint overhead) */
 .server-item::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 22%;
-  right: 22%;
+  top: -1px;
+  left: 6%;
+  right: 6%;
   height: 1px;
-  background: linear-gradient(90deg, transparent, var(--ov-032), transparent);
+  background: linear-gradient(90deg, transparent, var(--ov-045), transparent);
   pointer-events: none;
   opacity: 0;
-  z-index: 2;
-  transition:
-    opacity 0.24s ease,
-    left 0.34s cubic-bezier(0.16, 1, 0.3, 1),
-    right 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+  transform: scaleX(0.24);
+  transform-origin: center;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
 }
 
-/* Cursor-tracking luminous glass spotlight */
+/* Sleek vertical left accent rail that locks into place smoothly on hover / active states */
 .server-item::after {
   content: '';
   position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    240px circle at var(--plate-x, 50%) var(--plate-y, 50%),
-    var(--ov-008) 0%,
-    var(--ov-002) 45%,
-    transparent 74%
-  );
-  opacity: 0;
+  left: 0;
+  top: 50%;
+  width: 2.5px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background: var(--solid);
   pointer-events: none;
-  z-index: 0;
-  transition: opacity 0.24s ease;
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.35);
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
 }
 
 .server-item:active {
   cursor: grabbing;
-  transform: translateY(0) scale(0.996);
 }
 
 .server-item.dragging {
@@ -1832,147 +1794,122 @@ html[data-theme="light"] .sub-quota-bar-fill.time-healthy {
   transform: scale(0.98);
   border: 1.5px dashed var(--ov-04) !important;
   background: var(--ov-006) !important;
-  box-shadow: 0 0 15px rgba(0, 0, 0, 0.15) !important;
 }
 
 .server-item.drag-target-above {
   border-top: 2.5px solid var(--solid) !important;
-  box-shadow: 0 -5px 14px rgba(0, 0, 0, 0.5) !important;
 }
 
 .server-item.drag-target-below {
   border-bottom: 2.5px solid var(--solid) !important;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.5) !important;
 }
 
 .server-item:hover:not(.dragging) {
+  background: #131313;
+  border-color: var(--ov-018);
   transform: translateY(-1px);
-  background: linear-gradient(180deg, var(--ov-006) 0%, var(--ov-003) 100%);
-  border-color: var(--ov-016);
-  box-shadow:
-    0 12px 26px -12px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 var(--ov-012);
 }
 
 .server-item:hover:not(.dragging)::before {
   opacity: 1;
-  left: 5%;
-  right: 5%;
+  transform: scaleX(1);
 }
 
 .server-item:hover:not(.dragging)::after {
-  opacity: 1;
+  opacity: 0.85;
+  transform: translateY(-50%) scaleY(1);
 }
 
 .server-item.selected {
-  background:
-    radial-gradient(240px 90px at 0% 50%, var(--ov-006), transparent 70%),
-    linear-gradient(180deg, var(--ov-008) 0%, var(--ov-004) 100%);
-  border-color: var(--ov-032);
-  box-shadow:
-    0 10px 24px -10px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 var(--ov-015);
+  background: #151515;
+  border-color: var(--ov-03);
 }
 
 .server-item.selected::before {
-  opacity: 0.85;
-  left: 10%;
-  right: 10%;
+  opacity: 0.75;
+  transform: scaleX(0.7);
+}
+
+.server-item.selected::after {
+  opacity: 0.9;
+  transform: translateY(-50%) scaleY(0.85);
 }
 
 .server-item.connected {
-  background:
-    radial-gradient(260px 100px at 0% 50%, rgba(74, 222, 128, 0.12), transparent 72%),
-    linear-gradient(180deg, rgba(74, 222, 128, 0.06) 0%, rgba(74, 222, 128, 0.02) 100%);
-  border-color: rgba(74, 222, 128, 0.52);
-  box-shadow:
-    0 10px 26px -10px rgba(34, 197, 94, 0.34),
-    inset 0 1px 0 rgba(74, 222, 128, 0.22);
+  background: rgba(74, 222, 128, 0.065);
+  border-color: rgba(74, 222, 128, 0.48);
 }
 
 .server-item.connected::before {
   opacity: 0.95;
-  left: 8%;
-  right: 8%;
-  background: linear-gradient(90deg, transparent, rgba(74, 222, 128, 0.78), transparent);
+  transform: scaleX(0.85);
+  background: linear-gradient(90deg, transparent, rgba(74, 222, 128, 0.85), transparent);
 }
 
 .server-item.connected::after {
-  background: radial-gradient(
-    240px circle at var(--plate-x, 50%) var(--plate-y, 50%),
-    rgba(74, 222, 128, 0.12) 0%,
-    rgba(74, 222, 128, 0.03) 45%,
-    transparent 74%
-  );
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+  background: #4ade80;
 }
 
 .server-item.connected:hover:not(.dragging) {
-  background:
-    radial-gradient(260px 100px at 0% 50%, rgba(74, 222, 128, 0.15), transparent 72%),
-    linear-gradient(180deg, rgba(74, 222, 128, 0.08) 0%, rgba(74, 222, 128, 0.03) 100%);
-  border-color: rgba(74, 222, 128, 0.72);
-  box-shadow:
-    0 14px 30px -10px rgba(34, 197, 94, 0.44),
-    inset 0 1px 0 rgba(74, 222, 128, 0.3);
+  background: rgba(74, 222, 128, 0.10);
+  border-color: rgba(74, 222, 128, 0.68);
 }
 
 .server-item.connected:hover:not(.dragging)::before {
-  left: 3%;
-  right: 3%;
+  transform: scaleX(1);
 }
 
 .server-item.processing,
 .server-item.timeout {
-  background:
-    radial-gradient(240px 100px at 0% 50%, rgba(250, 204, 21, 0.11), transparent 72%),
-    linear-gradient(180deg, rgba(250, 204, 21, 0.05) 0%, rgba(250, 204, 21, 0.015) 100%);
-  border-color: rgba(250, 204, 21, 0.55);
-  box-shadow:
-    0 10px 26px -10px rgba(250, 204, 21, 0.3),
-    inset 0 1px 0 rgba(250, 204, 21, 0.2);
+  background: rgba(250, 204, 21, 0.06);
+  border-color: rgba(250, 204, 21, 0.48);
 }
 
 .server-item.processing::before,
 .server-item.timeout::before {
   opacity: 0.9;
-  left: 8%;
-  right: 8%;
-  background: linear-gradient(90deg, transparent, rgba(250, 204, 21, 0.75), transparent);
+  transform: scaleX(0.85);
+  background: linear-gradient(90deg, transparent, rgba(250, 204, 21, 0.82), transparent);
 }
 
 .server-item.processing::after,
 .server-item.timeout::after {
-  background: radial-gradient(
-    240px circle at var(--plate-x, 50%) var(--plate-y, 50%),
-    rgba(250, 204, 21, 0.11) 0%,
-    rgba(250, 204, 21, 0.025) 45%,
-    transparent 74%
-  );
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+  background: #facc15;
 }
 
 .server-item.failed {
   border-color: rgba(248, 113, 113, 0.34);
-  box-shadow: inset 0 1px 0 rgba(248, 113, 113, 0.1);
 }
 
 .server-item.failed::before {
-  background: linear-gradient(90deg, transparent, rgba(248, 113, 113, 0.6), transparent);
+  background: linear-gradient(90deg, transparent, rgba(248, 113, 113, 0.7), transparent);
+}
+
+.server-item.failed::after {
+  background: #f87171;
 }
 
 html[data-theme="light"] .server-item {
-  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  background: #ffffff;
   border-color: rgba(15, 23, 42, 0.08);
-  box-shadow: 0 3px 10px -6px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
 
 html[data-theme="light"] .server-item:hover:not(.dragging) {
-  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
-  border-color: rgba(15, 23, 42, 0.18);
-  box-shadow: 0 10px 22px -10px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 1);
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.20);
+}
+
+html[data-theme="light"] .server-item.selected {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.30);
 }
 
 html[data-theme="light"] .server-item.connected {
-  background: linear-gradient(180deg, rgba(22, 163, 74, 0.08) 0%, rgba(22, 163, 74, 0.03) 100%);
+  background: rgba(22, 163, 74, 0.07);
   border-color: rgba(22, 163, 74, 0.45);
 }
 
@@ -2084,48 +2021,79 @@ html[data-theme="light"] .server-item.connected {
 
 
 .server-flag {
-  width: 25px;
+  width: 28px;
   height: 20px;
+  border-radius: 5px;
+  background: var(--ov-004);
+  border: 1px solid var(--ov-01);
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
   flex-shrink: 0;
-  font-size: 15px;
+  overflow: hidden;
+  font-size: 14px;
 }
 
 .server-flag img {
-  width: 30px;
-  height: 18px;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
-  border-radius: 3.5px 0 0 3.5px;
-  mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);
-  -webkit-mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);
-  filter: brightness(1.08) saturate(1.15);
-  transform: translateX(-3px);
-  flex-shrink: 0;
-  transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), filter 0.22s ease;
-}
-
-.server-item:hover:not(.dragging) .server-flag img {
-  transform: translateX(-1px);
-  filter: brightness(1.18) saturate(1.25);
+  display: block;
 }
 
 .server-flag svg {
-  width: 17px;
-  height: 17px;
-  opacity: 0.7;
+  width: 14px;
+  height: 14px;
+  opacity: 0.65;
 }
 
+.server-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
 
 .server-name {
-  font-weight: 700;
-  font-size: 15px;
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: -0.01em;
   color: var(--solid);
-  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.server-proto-tag {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--ov-004);
+  border: 1px solid var(--ov-008);
+  color: var(--text-faint);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.server-item:hover .server-proto-tag,
+.server-item.selected .server-proto-tag {
+  color: var(--text-muted);
+  border-color: var(--ov-015);
+}
+
+.server-item.connected .server-proto-tag {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.10);
+  border-color: rgba(74, 222, 128, 0.28);
+}
+
+html[data-theme="light"] .server-item.connected .server-proto-tag {
+  color: #15803d;
 }
 
 .copied-link-text {
@@ -2377,21 +2345,27 @@ html[data-theme="light"] .latency-spinner::after {
   opacity: 1;
 }
 
-/* Server Action Buttons */
+/* Server Action Pill Dock (pure GPU transform + opacity reveal) */
 .server-actions {
-  display: flex;
-  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--ov-004);
+  border: 1px solid var(--ov-008);
   flex-shrink: 0;
   opacity: 0;
-    pointer-events: none;
-  
-  transition: opacity 0.2s ease;
+  transform: translateX(6px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .server-item:hover .server-actions,
 .server-item.selected .server-actions,
 .server-item.connected .server-actions {
   opacity: 1;
+  transform: translateX(0);
   pointer-events: auto;
 }
 
@@ -2400,14 +2374,14 @@ html[data-theme="light"] .latency-spinner::after {
   color: var(--text-faint);
   border: none;
   font-size: 15px;
-  width: 30px;
-  height: 30px;
-  border-radius: 15px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .server-action-btn:hover {
@@ -5529,56 +5503,29 @@ html[data-theme="light"] .tb-ip-copy.copied {
     inset 0 1px 0 var(--ov-007);
 }
 
-/* Specular top light-catch hairline */
+/* Specular top light-catch hairline (pure GPU scaleX + opacity -> zero layout lag) */
 .sub-manage-card::before {
   content: '';
   position: absolute;
   top: 0;
-  left: 14%;
-  right: 14%;
+  left: 6%;
+  right: 6%;
   height: 1px;
-  background: linear-gradient(90deg, transparent, var(--ov-018), transparent);
+  background: linear-gradient(90deg, transparent, var(--ov-025), transparent);
   pointer-events: none;
-  opacity: 0.75;
-  transition: opacity 0.22s ease, left 0.28s ease, right 0.28s ease;
+  opacity: 0.65;
+  transform: scaleX(0.45);
+  transform-origin: center;
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
 }
 
 .sub-manage-card:hover {
   border-color: var(--ov-016);
-  box-shadow:
-    0 16px 36px -12px rgba(0, 0, 0, 0.68),
-    inset 0 1px 0 var(--ov-012);
-}
-
-.sub-manage-card::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    320px circle at var(--plate-x, 50%) var(--plate-y, 50%),
-    var(--ov-006) 0%,
-    var(--ov-002) 45%,
-    transparent 74%
-  );
-  opacity: 0;
-  pointer-events: none;
-  z-index: 0;
-  transition: opacity 0.24s ease;
-}
-
-.sub-manage-card > * {
-  position: relative;
-  z-index: 1;
-}
-
-.sub-manage-card:hover::after {
-  opacity: 1;
 }
 
 .sub-manage-card:hover::before {
   opacity: 1;
-  left: 6%;
-  right: 6%;
+  transform: scaleX(1);
 }
 
 html[data-theme="light"] .sub-manage-card {

@@ -319,32 +319,6 @@ async function initApp() {
     });
   });
 
-  // Delegated, rAF-throttled cursor spotlight for Server List plates, Subscription Headers,
-  // and Subscription Management cards (single lightweight listener per container -> zero lag).
-  const attachPlateSpotlight = (containerId, selector) => {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    let pendingEv = null;
-    let rafScheduled = false;
-    container.addEventListener('pointermove', (e) => {
-      pendingEv = e;
-      if (rafScheduled) return;
-      rafScheduled = true;
-      requestAnimationFrame(() => {
-        rafScheduled = false;
-        const ev = pendingEv;
-        if (!ev || !ev.target || !ev.target.closest) return;
-        const plate = ev.target.closest(selector);
-        if (!plate || !container.contains(plate)) return;
-        const rect = plate.getBoundingClientRect();
-        plate.style.setProperty('--plate-x', `${(ev.clientX - rect.left).toFixed(1)}px`);
-        plate.style.setProperty('--plate-y', `${(ev.clientY - rect.top).toFixed(1)}px`);
-      });
-    }, { passive: true });
-  };
-  attachPlateSpotlight('server-list', '.group-header, .server-item');
-  attachPlateSpotlight('subscriptions-list', '.sub-manage-card');
-
   // Load TUN state
   try {
     const tunEnabled = await invoke('get_tun_enabled');
@@ -1179,7 +1153,10 @@ function createServerItem(serverData, groupKey) {
     flagEl.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>';
   }
 
-  // Name
+  // Name + Protocol Micro-Badge
+  const identityEl = document.createElement('div');
+  identityEl.className = 'server-identity';
+
   const nameEl = document.createElement('div');
   nameEl.className = 'server-name';
   let cleanName = remark
@@ -1190,6 +1167,32 @@ function createServerItem(serverData, groupKey) {
     .replace(/^[-|:]\s*/, '')
     .trim();
   nameEl.textContent = cleanName || 'Server';
+  identityEl.appendChild(nameEl);
+
+  const rawScheme = (typeof link === 'string' ? link.split('://')[0] : '').toLowerCase();
+  const protoLabels = {
+    vless: 'VLESS',
+    vmess: 'VMESS',
+    trojan: 'TROJAN',
+    ss: 'SS',
+    ssr: 'SSR',
+    hysteria2: 'HY2',
+    hy2: 'HY2',
+    hysteria: 'HY',
+    tuic: 'TUIC',
+    wireguard: 'WG',
+    wg: 'WG',
+    socks: 'SOCKS',
+    socks5: 'SOCKS5',
+    http: 'HTTP'
+  };
+  const protoText = protoLabels[rawScheme] || (rawScheme && rawScheme.length <= 7 ? rawScheme.toUpperCase() : '');
+  if (protoText) {
+    const protoEl = document.createElement('span');
+    protoEl.className = 'server-proto-tag';
+    protoEl.textContent = protoText;
+    identityEl.appendChild(protoEl);
+  }
 
   // Latency
   const latencyEl = document.createElement('div');
@@ -1377,7 +1380,7 @@ function createServerItem(serverData, groupKey) {
   });
 
   item.appendChild(flagEl);
-  item.appendChild(nameEl);
+  item.appendChild(identityEl);
   item.appendChild(latencyEl);
   item.appendChild(tcpLatencyEl);
   item.appendChild(actionsEl);

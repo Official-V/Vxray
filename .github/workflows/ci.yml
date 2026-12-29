@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} - fmt, clippy, tests, frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_ext: .exe
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bin_ext: ''
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust toolchain (rustfmt, clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - name: Install Linux system dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo -E apt-get update -y
+          sudo -E apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            unzip \
+            file \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Fetch pinned cores for Linux validation tests
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SB_VER=$(node -p "require('./scripts/core-versions.json').singBox")
+          XR_VER=$(node -p "require('./scripts/core-versions.json').xray")
+          mkdir -p bin _core_dl
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-linux-amd64.tar.gz" | tar -xz -C _core_dl --strip-components=1 "sing-box-${SB_VER}-linux-amd64/sing-box"
+          mv _core_dl/sing-box bin/sing-box
+          curl -fsSL -o _core_dl/xray.zip "https://github.com/XTLS/Xray-core/releases/download/v${XR_VER}/Xray-linux-64.zip"
+          unzip -q -o _core_dl/xray.zip xray -d bin
+          chmod +x bin/sing-box bin/xray
+          rm -rf _core_dl
+          node scripts/core-versions.js --dir bin --ext ""
+
+      - name: Verify Windows bundled core versions
+        if: matrix.os == 'windows-latest'
+        run: node scripts/core-versions.js --dir bin --ext .exe
+
+      - name: Frontend static security and module graph checks
+        run: node verify-frontend.js --source-only
+
+      - name: cargo fmt --check
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Warm build-script asset cache
+        working-directory: src-tauri
+        run: cargo check --lib --target ${{ matrix.target }}
+
+      - name: cargo clippy (-D warnings)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+
+      - name: cargo test (all targets)
+        working-directory: src-tauri
+        run: cargo test --all-targets --target ${{ matrix.target }}

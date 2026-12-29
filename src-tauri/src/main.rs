@@ -1,76 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod commands;
-mod core;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use core::manager::CoreManager;
-use core::settings::SettingsManager;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::Mutex;
-
-pub static HANDING_OFF_TO_ELEVATED: AtomicBool = AtomicBool::new(false);
-static JOB_HANDLE: AtomicIsize = AtomicIsize::new(0);
+use serde_json::json;
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    AppHandle, Emitter, Listener, Manager,
 };
+use vxray_rust::core::logs::LogRing;
+use vxray_rust::core::manager::CoreManager;
+use vxray_rust::core::settings::SettingsManager;
+use vxray_rust::{commands, core};
 
-fn setup_job_object() {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, SetInformationJobObject, JobObjectExtendedLimitInformation,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            AssignProcessToJobObject, JOB_OBJECT_LIMIT_BREAKAWAY_OK
-        };
-        use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job != 0 {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            AssignProcessToJobObject(job, GetCurrentProcess());
-            JOB_HANDLE.store(job, Ordering::SeqCst);
-        }
-    }
-}
-
-/// Toggles `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on the process job object.
-/// Only used as a fallback when an outer job blocks `CREATE_BREAKAWAY_FROM_JOB`.
-pub fn set_job_kill_on_close(enabled: bool) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::JobObjects::{
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        let job = JOB_HANDLE.load(Ordering::SeqCst);
-        if job != 0 {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = if enabled {
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK
-            } else {
-                JOB_OBJECT_LIMIT_BREAKAWAY_OK
-            };
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = enabled;
-}
+const TRAY_ID: &str = "vxray-main-tray";
+static TRAY_SERVER_LINKS: once_cell::sync::Lazy<Mutex<Vec<String>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(Vec::new()));
 
 fn parse_handoff_args(args: &[String]) -> (u32, bool) {
     let parent_pid = args
@@ -122,21 +68,24 @@ fn run_elevator_handoff(args: &[String]) -> ! {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let dir_wide: Option<Vec<u16>> = dir
-            .as_ref()
-            .map(|p| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect());
+        let dir_wide: Option<Vec<u16>> = dir.as_ref().map(|p| {
+            p.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        });
         let verb: Vec<u16> = std::ffi::OsStr::new("runas")
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
 
         let res = windows_sys::Win32::UI::Shell::ShellExecuteW(
-            0 as isize,
+            0_isize,
             verb.as_ptr(),
             exe_wide.as_ptr(),
             params_wide.as_ptr(),
             dir_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
-            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL as i32,
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
         );
         windows_sys::Win32::System::Com::CoUninitialize();
         res
@@ -164,7 +113,6 @@ fn wait_for_parent_exit(parent_pid: u32) {
         if handle != 0 {
             let _ = WaitForSingleObject(handle, 15000);
             CloseHandle(handle);
-            // Brief settle so kernel finishes tearing down WebView2/single-instance handles.
             std::thread::sleep(std::time::Duration::from_millis(100));
         } else {
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -201,8 +149,8 @@ fn check_single_instance(elevate_parent_pid: Option<u32>) -> bool {
                             }
                             return false;
                         }
-                        if response.starts_with("OK:") {
-                            if let Ok(pid) = response[3..].trim_end_matches('!').parse::<u32>() {
+                        if let Some(body) = response.strip_prefix("OK:") {
+                            if let Ok(pid) = body.trim_end_matches('!').parse::<u32>() {
                                 if elevate_parent_pid == Some(pid) && attempt + 1 < max_attempts {
                                     std::thread::sleep(std::time::Duration::from_millis(100));
                                     continue;
@@ -222,6 +170,187 @@ fn check_single_instance(elevate_parent_pid: Option<u32>) -> bool {
         }
     }
     false
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Rebuilds the tray menu so status/node, Quick Connect/Disconnect, Toggle TUN, and
+/// recent server entries always reflect live session state.
+fn refresh_tray(app: &AppHandle) {
+    let (running, current_link, tun_enabled, tun_running, recent): (
+        bool,
+        Option<String>,
+        bool,
+        bool,
+        Vec<(String, String)>,
+    ) = {
+        let cst = app.state::<Mutex<CoreManager>>();
+        let sst = app.state::<Mutex<SettingsManager>>();
+        let mut c = vxray_rust::core::lock_unpoisoned(&cst);
+        let s = vxray_rust::core::lock_unpoisoned(&sst);
+        let running = c.is_alive();
+        let current_link = s
+            .settings
+            .ui
+            .last_selected
+            .clone()
+            .filter(|l| !l.is_empty())
+            .or_else(|| {
+                s.settings
+                    .ui
+                    .last_connection_link
+                    .clone()
+                    .filter(|l| !l.is_empty())
+            });
+        let mut entries: Vec<(String, String)> = Vec::new();
+        if let Some(ref cl) = current_link {
+            let remark = s
+                .settings
+                .servers
+                .values()
+                .flat_map(|g| g.servers.iter())
+                .find(|it| it.get("link").and_then(|v| v.as_str()) == Some(cl.as_str()))
+                .and_then(|it| it.get("remark").and_then(|v| v.as_str()))
+                .unwrap_or("Current server");
+            entries.push((cl.clone(), format!("• {}", remark)));
+        }
+        for g in s.settings.servers.values() {
+            for item in g.servers.iter().take(6) {
+                if entries.len() >= 5 {
+                    break;
+                }
+                if let Some(l) = item.get("link").and_then(|v| v.as_str()) {
+                    if entries.iter().any(|(ex, _)| ex == l) {
+                        continue;
+                    }
+                    let remark = item
+                        .get("remark")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Server");
+                    entries.push((
+                        l.to_string(),
+                        format!("  {}", remark.chars().take(32).collect::<String>()),
+                    ));
+                }
+            }
+            if entries.len() >= 5 {
+                break;
+            }
+        }
+        (
+            running,
+            current_link,
+            s.settings.ui.tun_enabled,
+            c.tun_expected && running,
+            entries,
+        )
+    };
+
+    let node_short = current_link
+        .as_deref()
+        .and_then(|l| l.split_once('#').map(|(_, r)| r.to_string()))
+        .unwrap_or_else(|| "node".to_string());
+    let status_label = if running {
+        if tun_running {
+            format!(
+                "Status: Connected · TUN ({})",
+                node_short.chars().take(24).collect::<String>()
+            )
+        } else {
+            format!(
+                "Status: Connected · System Proxy ({})",
+                node_short.chars().take(20).collect::<String>()
+            )
+        }
+    } else {
+        "Status: Disconnected".to_string()
+    };
+    let quick_label = if running {
+        "Quick Disconnect"
+    } else {
+        "Quick Connect"
+    };
+
+    let Ok(status_i) = MenuItem::with_id(app, "status", status_label, false, None::<&str>) else {
+        return;
+    };
+    let Ok(quick_i) = MenuItem::with_id(app, "toggle-connect", quick_label, true, None::<&str>)
+    else {
+        return;
+    };
+    let Ok(tun_i) = CheckMenuItem::with_id(
+        app,
+        "toggle-tun",
+        "TUN Mode",
+        true,
+        tun_enabled,
+        None::<&str>,
+    ) else {
+        return;
+    };
+    let Ok(show_i) = MenuItem::with_id(app, "show", "Show Vxray", true, None::<&str>) else {
+        return;
+    };
+    let Ok(quit_i) = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>) else {
+        return;
+    };
+    let Ok(sep1) = PredefinedMenuItem::separator(app) else {
+        return;
+    };
+    let Ok(sep2) = PredefinedMenuItem::separator(app) else {
+        return;
+    };
+
+    let Ok(sep3) = PredefinedMenuItem::separator(app) else {
+        return;
+    };
+
+    let mut server_items = Vec::new();
+    {
+        let mut links = vxray_rust::core::lock_unpoisoned(&TRAY_SERVER_LINKS);
+        links.clear();
+        for (idx, (link, label)) in recent.into_iter().enumerate() {
+            if let Ok(mi) =
+                MenuItem::with_id(app, format!("srv-{}", idx), label, true, None::<&str>)
+            {
+                links.push(link);
+                server_items.push(mi);
+            }
+        }
+    }
+    let mut refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+        vec![&status_i, &sep1, &quick_i, &tun_i];
+    if !server_items.is_empty() {
+        refs.extend(
+            server_items
+                .iter()
+                .map(|m| m as &dyn tauri::menu::IsMenuItem<tauri::Wry>),
+        );
+        refs.push(&sep3);
+    }
+    refs.push(&sep2);
+    refs.push(&show_i);
+    refs.push(&quit_i);
+
+    if let (Ok(menu), Some(tray)) = (Menu::with_items(app, &refs), app.tray_by_id(TRAY_ID)) {
+        let tip = if running {
+            if tun_running {
+                "Vxray — Connected (TUN)"
+            } else {
+                "Vxray — Connected (System Proxy)"
+            }
+        } else {
+            "Vxray — Disconnected"
+        };
+        let _ = tray.set_tooltip(Some(tip));
+        let _ = tray.set_menu(Some(menu));
+    }
 }
 
 fn main() {
@@ -250,7 +379,7 @@ fn main() {
         std::process::exit(0);
     }
 
-    setup_job_object();
+    vxray_rust::setup_job_object();
 
     let core_manager = CoreManager::new();
     let settings_manager = SettingsManager::new();
@@ -268,103 +397,208 @@ fn main() {
         }
     }
 
+    let log_ring = Arc::new(LogRing::new());
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .plugin(tauri_plugin_shell::init())
         .manage(Mutex::new(core_manager))
         .manage(Mutex::new(settings_manager))
-        .setup(|app| {
+        .manage(log_ring.clone())
+        .setup(move |app| {
             let app_handle = app.handle().clone();
+
+            // Remove stale downloaded installers from earlier runs (best-effort cleanup).
+            core::update::cleanup_old_installer();
+
+            // TCP single-instance wakeup with UAC elevation handoff protocol (authoritative).
             std::thread::spawn(move || {
                 use std::io::{Read, Write};
                 let listener = std::net::TcpListener::bind("127.0.0.1:51337");
                 if let Ok(listener) = listener {
-                    for stream in listener.incoming() {
-                        if let Ok(mut s) = stream {
-                            let mut buf = [0u8; 12];
-                            let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-                            if s.read_exact(&mut buf).is_ok() && &buf == b"WAKEUP_VXRAY" {
-                                if HANDING_OFF_TO_ELEVATED.load(Ordering::SeqCst) {
-                                    let _ = s.write_all(b"EXITING!");
-                                    continue;
-                                }
-                                let pid = std::process::id();
-                                let response = format!("OK:{}!", pid);
-                                let _ = s.write_all(response.as_bytes());
-                                
-                                let app_clone = app_handle.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    if let Some(window) = app_clone.get_webview_window("main") {
-                                        let _ = window.show();
-                                        let _ = window.unminimize();
-                                        let _ = window.set_focus();
-                                    }
-                                });
+                    for mut s in listener.incoming().flatten() {
+                        let mut buf = [0u8; 12];
+                        let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                        if s.read_exact(&mut buf).is_ok() && &buf == b"WAKEUP_VXRAY" {
+                            if vxray_rust::HANDING_OFF_TO_ELEVATED.load(Ordering::SeqCst) {
+                                let _ = s.write_all(b"EXITING!");
+                                continue;
                             }
+                            let pid = std::process::id();
+                            let response = format!("OK:{}!", pid);
+                            let _ = s.write_all(response.as_bytes());
+                            show_main_window(&app_handle);
                         }
                     }
                 }
             });
 
+            // Live core log ring buffer + throttled "core-log" event stream (redacted).
+            {
+                let data_dir = {
+                    let state = app.state::<Mutex<CoreManager>>();
+                    let g = vxray_rust::core::lock_unpoisoned(&state);
+                    g.data_dir.clone()
+                };
+                let handle_emit = app.handle().clone();
+                let on_new: Arc<dyn Fn(Vec<String>) + Send + Sync> = Arc::new(move |lines| {
+                    let _ = handle_emit.emit("core-log", json!({ "lines": lines }));
+                });
+                core::logs::spawn_log_tailer(
+                    data_dir,
+                    log_ring.clone(),
+                    on_new,
+                    Arc::new(AtomicBool::new(false)),
+                );
+            }
+
+            // Supervise core health, network changes, and sleep/wake recovery.
+            core::watchdog::spawn_core_watchdog(app.handle().clone());
+
             // Cleanup orphaned cores and proxy settings. Done here so secondary instances (which exit early) don't trigger it.
             {
                 let state = app.state::<Mutex<CoreManager>>();
-                let core = state.lock().unwrap();
-                core.kill_all_cores();
-                core.clear_system_proxy();
+                let core_guard = vxray_rust::core::lock_unpoisoned(&state);
+                core_guard.kill_all_cores();
+                core_guard.clear_system_proxy_if_vxray_leftover();
             }
 
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let show_i = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
-
-            let _tray = TrayIconBuilder::new()
-                .menu(&menu)
+            let _tray = TrayIconBuilder::with_id(TRAY_ID)
+                .tooltip("Vxray")
                 .icon(app.default_window_icon().unwrap().clone())
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => {
-                        {
-                            let settings_state = app.state::<Mutex<SettingsManager>>();
-                            if let Ok(s) = settings_state.lock() {
-                                s.flush_stats_if_dirty();
-                            };
-                        }
-                        let state = app.state::<Mutex<CoreManager>>();
-                        let (core_p, tracker_p, tun_p) = {
-                            let mut core = state.lock().unwrap();
-                            core.clear_proxy_if(true);
-                            core.clear_server_host_route();
-                            (
-                                core.take_core_process(),
-                                core.take_tracker_process(),
-                                core.take_tun_process(),
-                            )
-                        };
-                        if let Some(mut p) = core_p {
-                            let _ = p.kill();
-                            let _ = p.wait();
-                        }
-                        if let Some(mut p) = tracker_p {
-                            let _ = p.kill();
-                            let _ = p.wait();
-                        }
-                        if let Some(mut p) = tun_p {
-                            let _ = p.kill();
-                            let _ = p.wait();
-                        }
-                        std::process::exit(0);
+                        let app_q = app.clone();
+                        std::thread::spawn(move || {
+                            tauri::async_runtime::block_on(async move {
+                                let _ = commands::disconnect_session(&app_q).await;
+                            });
+                            std::process::exit(0);
+                        });
                     }
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
+                    "show" => show_main_window(app),
+                    "toggle-connect" => {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let running = {
+                                let st = app_c.state::<Mutex<CoreManager>>();
+                                let mut c = vxray_rust::core::lock_unpoisoned(&st);
+                                c.is_alive()
+                            };
+                            if running {
+                                let _ = commands::disconnect_session(&app_c).await;
+                            } else {
+                                let (link, tun_mode) = {
+                                    let sst = app_c.state::<Mutex<SettingsManager>>();
+                                    let s = vxray_rust::core::lock_unpoisoned(&sst);
+                                    let link = s
+                                        .settings
+                                        .ui
+                                        .last_selected
+                                        .clone()
+                                        .filter(|l| !l.is_empty())
+                                        .or_else(|| {
+                                            s.settings
+                                                .ui
+                                                .last_connection_link
+                                                .clone()
+                                                .filter(|l| !l.is_empty())
+                                        })
+                                        .or_else(|| {
+                                            s.settings.servers.values().find_map(|g| {
+                                                g.servers.first().and_then(|it| {
+                                                    it.get("link")
+                                                        .and_then(|v| v.as_str())
+                                                        .map(String::from)
+                                                })
+                                            })
+                                        });
+                                    (link, s.settings.ui.tun_enabled)
+                                };
+                                if let Some(l) = link {
+                                    if let Err(e) = commands::establish_session(
+                                        app_c.clone(),
+                                        l,
+                                        tun_mode,
+                                        false,
+                                    )
+                                    .await
+                                    {
+                                        eprintln!("tray quick connect failed: {e}");
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    "toggle-tun" => {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let (next_tun, link, running) = {
+                                let sst = app_c.state::<Mutex<SettingsManager>>();
+                                let s = vxray_rust::core::lock_unpoisoned(&sst);
+                                let cst = app_c.state::<Mutex<CoreManager>>();
+                                let mut c = vxray_rust::core::lock_unpoisoned(&cst);
+                                let next_tun = !s.settings.ui.tun_enabled;
+                                let link = s
+                                    .settings
+                                    .ui
+                                    .last_selected
+                                    .clone()
+                                    .filter(|l| !l.is_empty())
+                                    .or_else(|| {
+                                        s.settings
+                                            .ui
+                                            .last_connection_link
+                                            .clone()
+                                            .filter(|l| !l.is_empty())
+                                    });
+                                (next_tun, link, c.is_alive())
+                            };
+                            if running {
+                                if let Some(l) = link {
+                                    if let Err(e) = commands::establish_session(
+                                        app_c.clone(),
+                                        l,
+                                        next_tun,
+                                        false,
+                                    )
+                                    .await
+                                    {
+                                        eprintln!("tray toggle tun failed: {e}");
+                                    }
+                                }
+                            } else {
+                                let sst = app_c.state::<Mutex<SettingsManager>>();
+                                let mut s = vxray_rust::core::lock_unpoisoned(&sst);
+                                s.settings.ui.tun_enabled = next_tun;
+                                let _ = s.save();
+                                refresh_tray(&app_c);
+                            }
+                        });
+                    }
+                    "status" => {}
+                    id if id.starts_with("srv-") => {
+                        let idx: usize = id[4..].parse().unwrap_or(usize::MAX);
+                        let link = {
+                            let links = vxray_rust::core::lock_unpoisoned(&TRAY_SERVER_LINKS);
+                            links.get(idx).cloned()
+                        };
+                        if let Some(l) = link {
+                            let app_c = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let tun_mode = {
+                                    let sst = app_c.state::<Mutex<SettingsManager>>();
+                                    let g = vxray_rust::core::lock_unpoisoned(&sst);
+                                    g.settings.ui.tun_enabled
+                                };
+                                if let Err(e) =
+                                    commands::establish_session(app_c, l, tun_mode, false).await
+                                {
+                                    eprintln!("tray server switch failed: {e}");
+                                }
+                            });
                         }
                     }
                     _ => {}
@@ -376,41 +610,40 @@ fn main() {
                         ..
                     } = event
                     {
-                        if let Some(window) = tray.app_handle().get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
 
+            refresh_tray(app.handle());
+
+            // Rebuild tray status/entries whenever a session starts, stops, or falls back.
+            let app_for_session_evt = app.handle().clone();
+            app.listen("session-changed", move |_event| {
+                refresh_tray(&app_for_session_evt);
+            });
+
             // Handle start-minimized: if auto_start + start_minimized are both on AND launched via --autostart, hide the window
             {
                 let settings_state = app.state::<Mutex<SettingsManager>>();
-                let s = settings_state.lock().unwrap();
+                let s = vxray_rust::core::lock_unpoisoned(&settings_state);
                 let is_autostart_launch = std::env::args().any(|arg| arg == "--autostart");
 
                 let should_hide = s.settings.ui.auto_start
                     && s.settings.ui.start_minimized
                     && is_autostart_launch;
                 if !should_hide {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
+                    show_main_window(app.handle());
                 }
             }
 
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
-                window.hide().unwrap();
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                window.hide().unwrap_or(());
                 api.prevent_close();
             }
-            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_item_stats,
@@ -470,8 +703,7 @@ fn main() {
             commands::is_tracker_running,
             commands::copy_to_clipboard,
             commands::read_from_clipboard,
-            commands::clear_manual_servers
-        ,
+            commands::clear_manual_servers,
             commands::get_dns_settings,
             commands::set_theme,
             commands::set_language,
@@ -483,13 +715,22 @@ fn main() {
             commands::xray_configs_to_links,
             commands::revive_tun,
             commands::test_all_tcp_ping,
-            crate::core::update::check_for_updates,
-            crate::core::update::get_release_notes,
-            crate::core::update::download_update,
-            crate::core::update::install_update,
-            crate::core::update::get_system_info,
-            crate::core::update::get_app_version,
-            crate::core::update::open_external_url])
+            commands::get_recent_logs,
+            commands::get_diagnostic_bundle,
+            commands::connect_to_fastest,
+            commands::find_fastest_server,
+            commands::update_geo_rules,
+            commands::get_network_settings,
+            commands::update_network_settings,
+            commands::set_allow_lan,
+            core::update::check_for_updates,
+            core::update::get_release_notes,
+            core::update::download_update,
+            core::update::install_update,
+            core::update::get_system_info,
+            core::update::get_app_version,
+            core::update::open_external_url
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

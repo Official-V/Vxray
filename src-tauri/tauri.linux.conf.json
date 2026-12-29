@@ -1,11 +1,17 @@
 {
   "bundle": {
-    "targets": ["appimage", "deb"],
-    "resources": [
-      "../bin/sing-box",
-      "../bin/xray",
-      "../bin/geoip.dat",
-      "../bin/geosite.dat"
-    ]
+    "targets": [
+      "appimage",
+      "deb"
+    ],
+    "resources": {
+      "../bin/sing-box": "bin/sing-box",
+      "../bin/xray": "bin/xray",
+      "../bin/geoip.dat": "bin/geoip.dat",
+      "../bin/geosite.dat": "bin/geosite.dat",
+      "../bin/geoip-ir.srs": "bin/geoip-ir.srs",
+      "../bin/geosite-ir.srs": "bin/geosite-ir.srs",
+      "../bin/geosite-category-ads-all.srs": "bin/geosite-category-ads-all.srs"
+    }
   }
 }

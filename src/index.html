@@ -5,34 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Vxray</title>
   <link rel="stylesheet" href="styles.css?v=1788818000000">
-  <script>
-    // Intercept Ctrl+R and F5 at earliest capture phase to prevent WebView2 page reload
-    window.addEventListener('keydown', function(e) {
-      var isCtrlOrCmd = e.ctrlKey || e.metaKey;
-      var isKeyR = e.code === 'KeyR' || e.keyCode === 82 || (e.key && e.key.toLowerCase() === 'r') || e.key === 'ق';
-      var isF5 = e.key === 'F5' || e.keyCode === 116 || e.code === 'F5';
-      if ((isCtrlOrCmd && isKeyR) || isF5) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        if (typeof window.triggerPingTestShortcut === 'function') {
-          window.triggerPingTestShortcut();
-        }
-      }
-    }, { capture: true, passive: false });
-
-    // Apply the saved theme before the body paints. Without this the window opens dark and
-    // flips to light once app.js reads the setting back from the backend; a mirror in
-    // localStorage is the only store readable this early. app.js reconciles from the
-    // backend afterwards, so a stale or empty mirror can never strand the user in the
-    // wrong theme.
-    try {
-      var savedTheme = localStorage.getItem('vxray_theme');
-      if (savedTheme === 'light' || savedTheme === 'dark') {
-        document.documentElement.setAttribute('data-theme', savedTheme);
-      }
-    } catch (_) {}
-  </script>
+  <script src="preload.js"></script>
 </head>
 <body>
   <div class="titlebar" id="titlebar">
@@ -55,28 +28,28 @@
       <div class="sidebar-top">
         <div class="logo-row">
           <h1 class="logo">Vxray</h1>
-          <button class="collapse-btn" id="collapse-btn" onclick="toggleSidebar()" title="Toggle sidebar" data-i18n-title="sidebar.toggle"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg></button>
+          <button class="collapse-btn" id="collapse-btn" data-action="toggleSidebar()" title="Toggle sidebar" data-i18n-title="sidebar.toggle"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg></button>
         </div>
         <div class="tab-segment-container">
-          <button id="tab-servers" class="tab-btn active" onclick="switchTab(0)">
+          <button id="tab-servers" class="tab-btn active" data-action="switchTab(0)">
             <span class="tab-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="4" ry="4"></rect><rect x="2" y="14" width="20" height="8" rx="4" ry="4"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg></span>
             <span class="tab-text" data-i18n="nav.servers">Servers</span>
           </button>
           
-          <button id="tab-subscriptions" class="tab-btn" onclick="switchTab(1)">
+          <button id="tab-subscriptions" class="tab-btn" data-action="switchTab(1)">
             <span class="tab-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg></span>
             <span class="tab-text" data-i18n="nav.subscriptions">Subscriptions</span>
           </button>
-          <button id="tab-routing" class="tab-btn" onclick="switchTab(2)">
+          <button id="tab-routing" class="tab-btn" data-action="switchTab(2)">
             <span class="tab-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg></span>
             <span class="tab-text" data-i18n="nav.routing">Routing</span>
           </button>
-          <button id="tab-settings" class="tab-btn" onclick="switchTab(3)">
+          <button id="tab-settings" class="tab-btn" data-action="switchTab(3)">
             <span class="tab-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></span>
             <span class="tab-text" data-i18n="nav.settings">Settings</span>
             <span class="nav-update-badge" id="nav-update-badge" style="display:none;" data-i18n="support.badge.update">Update</span>
           </button>
-          <button id="tab-speedtest" class="tab-btn" onclick="switchTab(4)">
+          <button id="tab-speedtest" class="tab-btn" data-action="switchTab(4)">
             <span class="tab-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg></span>
             <span class="tab-text" data-i18n="nav.speedtest">Speed Test</span>
           </button>
@@ -84,13 +57,13 @@
       </div>
 
       <div class="sidebar-bottom">
-        <!-- Hidden elements to keep app.js happy -->
+        <!-- Hidden elements used by the ES module controllers -->
         <span id="country-name" style="display:none;" data-i18n="status.ready">Ready</span>
         <input type="checkbox" id="tun-toggle" checked style="display:none;">
 
         <!-- Clean Sidebar Connect Button -->
         <div class="sidebar-connect" id="lcd-capsule">
-          <button class="micro-connect-btn" id="btn-connect" onclick="toggleConnection()">
+          <button class="micro-connect-btn" id="btn-connect" data-action="toggleConnection()">
             <svg class="btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
             <span class="connect-text" data-i18n="common.connect">Connect</span>
           </button>
@@ -123,7 +96,7 @@
         <div class="dock-divider"></div>
 
         <!-- TUN Toggle -->
-        <div class="dock-chip dock-tun" onclick="event.stopPropagation(); toggleTunUI()" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun">
+        <div class="dock-chip dock-tun" data-action="event.stopPropagation(); toggleTunUI()" title="Toggle TUN Mode" data-i18n-title="dock.toggle_tun">
           <span class="dock-tun-label">TUN</span>
           <label class="toggle-switch dock-toggle" style="pointer-events: none;">
             <input type="checkbox" id="micro-tun-checkbox">
@@ -137,8 +110,12 @@
         <div class="page-header">
           <h2 data-i18n="page.servers.title">Server Dashboard</h2>
           <div class="header-actions">
-            <button class="help-btn-sq" onclick="showHelp('quick_connect')" title="Help" data-i18n-title="common.help">?</button>
-            <button class="simple-plus-btn" onclick="openImportModal()" title="Add Server or Subscription" data-i18n-title="page.servers.add">
+            <button class="tool-btn" id="btn-connect-fastest" type="button" data-i18n-title="btn.connect_fastest" title="Connect to Fastest">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+              <span id="btn-connect-fastest-label" data-i18n="btn.connect_fastest">Connect to Fastest</span>
+            </button>
+            <button class="help-btn-sq" data-action="showHelp('quick_connect')" title="Help" data-i18n-title="common.help">?</button>
+            <button class="simple-plus-btn" data-action="openImportModal()" title="Add Server or Subscription" data-i18n-title="page.servers.add">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
             </button>
           </div>
@@ -157,11 +134,11 @@
             <p class="settings-desc" style="margin-top: 4px;" data-i18n="page.subscriptions.desc">Manage, configure, and monitor your subscription databases.</p>
           </div>
           <div class="header-actions" style="display: flex; align-items: center; gap: 12px;">
-            <button class="help-btn-sq" onclick="showHelp('subscriptions')" title="Help" data-i18n-title="common.help">?</button>
-            <button class="simple-plus-btn" onclick="openImportModal()" title="Add Server or Subscription" data-i18n-title="page.servers.add">
+            <button class="help-btn-sq" data-action="showHelp('subscriptions')" title="Help" data-i18n-title="common.help">?</button>
+            <button class="simple-plus-btn" data-action="openImportModal()" title="Add Server or Subscription" data-i18n-title="page.servers.add">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
             </button>
-            <button class="btn-primary" id="btn-update-all-subs" onclick="updateAllSubscriptions(true)" style="display: flex; align-items: center; gap: 8px; font-size: 13px; height: 38px; padding: 0 16px; border-radius: 12px;">
+            <button class="btn-primary" id="btn-update-all-subs" data-action="updateAllSubscriptions(true)" style="display: flex; align-items: center; gap: 8px; font-size: 13px; height: 38px; padding: 0 16px; border-radius: 12px;">
               <svg class="update-all-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
               <span data-i18n="page.subscriptions.update_all">Update All</span>
             </button>
@@ -172,7 +149,7 @@
         <div class="sub-add-bar" style="margin-top: 10px;">
           <div class="input-row" style="display: flex; align-items: stretch; height: 40px;">
             <input type="text" id="txt-input" class="fancy-input" placeholder="Paste subscription URL (http/https) or proxy link..." data-i18n-placeholder="page.subscriptions.url_placeholder" spellcheck="false" autocomplete="off" style="flex:1; border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0;">
-            <button class="btn-primary" onclick="handleSmartAdd()" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 18px;">
+            <button class="btn-primary" data-action="handleSmartAdd()" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 18px;">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
               <span data-i18n="common.add">Add</span>
             </button>
@@ -186,14 +163,14 @@
       <div id="page-routing" class="page">
         <div class="page-header" style="display: flex; justify-content: space-between; align-items: center;">
           <h2 data-i18n="page.routing.title">Routing</h2>
-          <button class="help-btn-sq" onclick="showHelp('routing')" title="Help" data-i18n-title="common.help">?</button>
+          <button class="help-btn-sq" data-action="showHelp('routing')" title="Help" data-i18n-title="common.help">?</button>
         </div>
 
         <div class="settings-pane active" style="margin-top: 10px;">
           <div class="setting-item">
             <div class="setting-info">
               <span class="setting-name" data-i18n="routing.bypass_iran.name">Bypass Iran Sites</span>
-              <span class="setting-desc"><span data-i18n="routing.bypass_iran.desc">Direct connection for IR domains & IPs</span> <button class="help-btn-inline" onclick="showHelp('bypass_iran')">?</button></span>
+              <span class="setting-desc"><span data-i18n="routing.bypass_iran.desc">Direct connection for IR domains & IPs</span> <button class="help-btn-inline" data-action="showHelp('bypass_iran')">?</button></span>
             </div>
             <label class="toggle-switch">
               <input type="checkbox" id="toggle-preset-iran" checked>
@@ -203,7 +180,7 @@
           <div class="setting-item">
             <div class="setting-info">
               <span class="setting-name" data-i18n="routing.bypass_lan.name">Bypass LAN</span>
-              <span class="setting-desc"><span data-i18n="routing.bypass_lan.desc">Allow local network devices to connect without VPN</span> <button class="help-btn-inline" onclick="showHelp('bypass_lan')">?</button></span>
+              <span class="setting-desc"><span data-i18n="routing.bypass_lan.desc">Allow local network devices to connect without VPN</span> <button class="help-btn-inline" data-action="showHelp('bypass_lan')">?</button></span>
             </div>
             <label class="toggle-switch">
               <input type="checkbox" id="toggle-preset-lan" checked>
@@ -213,7 +190,7 @@
           <div class="setting-item">
             <div class="setting-info">
               <span class="setting-name" data-i18n="routing.block_ads.name">Block Ads</span>
-              <span class="setting-desc"><span data-i18n="routing.block_ads.desc">Block common ad/tracking domains</span> <button class="help-btn-inline" onclick="showHelp('block_ads')">?</button></span>
+              <span class="setting-desc"><span data-i18n="routing.block_ads.desc">Block common ad/tracking domains</span> <button class="help-btn-inline" data-action="showHelp('block_ads')">?</button></span>
             </div>
             <label class="toggle-switch">
               <input type="checkbox" id="toggle-preset-ads">
@@ -236,8 +213,8 @@
           <p class="routing-mode-desc" id="routing-mode-desc" data-i18n="routing.mode.overview"></p>
 
           <div class="routing-tab-bar">
-            <button class="routing-tab-btn active" data-rtab="bypass" onclick="switchRoutingTab('bypass')" data-i18n="routing.mode.bypass.name">Bypass Mode</button>
-            <button class="routing-tab-btn" data-rtab="proxy" onclick="switchRoutingTab('proxy')" data-i18n="routing.mode.proxy_only.name">Proxy Only Mode</button>
+            <button class="routing-tab-btn active" data-rtab="bypass" data-action="switchRoutingTab('bypass')" data-i18n="routing.mode.bypass.name">Bypass Mode</button>
+            <button class="routing-tab-btn" data-rtab="proxy" data-action="switchRoutingTab('proxy')" data-i18n="routing.mode.proxy_only.name">Proxy Only Mode</button>
             <!-- The mode switch belongs on this bar, not in a header inside one pane: the bar is
             the one element visible from both lists, and a switch that only appears on one tab
             reads as gone the moment the other list is open. It is the same small control TUN
@@ -253,8 +230,8 @@
 
           <div class="routing-pane active" id="routing-pane-bypass">
           <div class="routing-subtab-bar">
-            <button class="routing-subtab-btn active" data-rsub="domains" data-rsubfor="bypass" onclick="switchRoutingSubTab('bypass','domains')" data-i18n="routing.sub.domains">Domains &amp; IPs</button>
-            <button class="routing-subtab-btn" data-rsub="apps" data-rsubfor="bypass" onclick="switchRoutingSubTab('bypass','apps')" data-i18n="routing.sub.apps">Applications</button>
+            <button class="routing-subtab-btn active" data-rsub="domains" data-rsubfor="bypass" data-action="switchRoutingSubTab('bypass','domains')" data-i18n="routing.sub.domains">Domains &amp; IPs</button>
+            <button class="routing-subtab-btn" data-rsub="apps" data-rsubfor="bypass" data-action="switchRoutingSubTab('bypass','apps')" data-i18n="routing.sub.apps">Applications</button>
           </div>
 
           <div class="routing-subpane active" id="routing-sub-bypass-domains">
@@ -265,7 +242,7 @@
             </div>
             <div class="input-row" style="margin-top: 10px; display: flex; align-items: stretch; height: 38px;">
               <input type="text" id="txt-bypass-pattern" class="fancy-input" placeholder="e.g. example.com, *.org, 1.1.1.1" data-i18n-placeholder="routing.pattern_placeholder" spellcheck="false" autocomplete="off" style="flex:1; border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0;">
-              <button class="btn-primary" onclick="handleAddRoutingRule('bypass')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
+              <button class="btn-primary" data-action="handleAddRoutingRule('bypass')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
             </div>
             <div id="bypass-rules-list" class="routing-rules-list" style="margin-top: 10px;"></div>
           </div>
@@ -302,8 +279,8 @@
 
             <div class="input-row" style="margin-top: 10px; display: flex; align-items: stretch; gap: 8px; height: 38px;">
               <input type="text" id="txt-bypass-exe" class="fancy-input" placeholder="C:\Path\To\app.exe" data-i18n-placeholder="routing.apps.manual_placeholder" spellcheck="false" autocomplete="off" style="flex:1; border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0;">
-              <button class="btn-secondary routing-browse-btn" onclick="browseExecutable('bypass')" data-i18n="routing.apps.browse">Browse...</button>
-              <button class="btn-primary" onclick="handleAddProcessRule('bypass')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
+              <button class="btn-secondary routing-browse-btn" data-action="browseExecutable('bypass')" data-i18n="routing.apps.browse">Browse...</button>
+              <button class="btn-primary" data-action="handleAddProcessRule('bypass')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
             </div>
             <div id="bypass-apps-list" class="routing-rules-list routing-apps-list" style="margin-top: 10px;"></div>
           </div>
@@ -315,8 +292,8 @@
           <p class="proxy-only-hint" id="proxy-only-hint" data-i18n-html="routing.proxy_only.hint"></p>
 
           <div class="routing-subtab-bar">
-            <button class="routing-subtab-btn active" data-rsub="domains" data-rsubfor="proxy" onclick="switchRoutingSubTab('proxy','domains')" data-i18n="routing.sub.domains">Domains &amp; IPs</button>
-            <button class="routing-subtab-btn" data-rsub="apps" data-rsubfor="proxy" onclick="switchRoutingSubTab('proxy','apps')" data-i18n="routing.sub.apps">Applications</button>
+            <button class="routing-subtab-btn active" data-rsub="domains" data-rsubfor="proxy" data-action="switchRoutingSubTab('proxy','domains')" data-i18n="routing.sub.domains">Domains &amp; IPs</button>
+            <button class="routing-subtab-btn" data-rsub="apps" data-rsubfor="proxy" data-action="switchRoutingSubTab('proxy','apps')" data-i18n="routing.sub.apps">Applications</button>
           </div>
 
           <div class="routing-subpane active" id="routing-sub-proxy-domains">
@@ -327,7 +304,7 @@
             </div>
             <div class="input-row" style="margin-top: 10px; display: flex; align-items: stretch; height: 38px;">
               <input type="text" id="txt-proxy-pattern" class="fancy-input" placeholder="e.g. example.com, *.net" data-i18n-placeholder="routing.pattern_placeholder" spellcheck="false" autocomplete="off" style="flex:1; border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0;">
-              <button class="btn-primary" onclick="handleAddRoutingRule('proxy')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
+              <button class="btn-primary" data-action="handleAddRoutingRule('proxy')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
             </div>
             <div id="proxy-rules-list" class="routing-rules-list" style="margin-top: 10px;"></div>
           </div>
@@ -358,8 +335,8 @@
 
             <div class="input-row" style="margin-top: 10px; display: flex; align-items: stretch; gap: 8px; height: 38px;">
               <input type="text" id="txt-proxy-exe" class="fancy-input" placeholder="C:\Path\To\app.exe" data-i18n-placeholder="routing.apps.manual_placeholder" spellcheck="false" autocomplete="off" style="flex:1; border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0;">
-              <button class="btn-secondary routing-browse-btn" onclick="browseExecutable('proxy')" data-i18n="routing.apps.browse">Browse...</button>
-              <button class="btn-primary" onclick="handleAddProcessRule('proxy')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
+              <button class="btn-secondary routing-browse-btn" data-action="browseExecutable('proxy')" data-i18n="routing.apps.browse">Browse...</button>
+              <button class="btn-primary" data-action="handleAddProcessRule('proxy')" style="border-radius: 8px; height: 100%; box-sizing: border-box; margin: 0; display: flex; align-items: center; justify-content: center;" data-i18n="common.add">Add</button>
             </div>
             <div id="proxy-apps-list" class="routing-rules-list routing-apps-list" style="margin-top: 10px;"></div>
           </div>
@@ -382,10 +359,10 @@
   
   <!-- Settings Tab Bar -->
   <div class="settings-tab-bar">
-    <button class="settings-tab-btn active" data-tab="general" onclick="switchSettingsTab('general')" data-i18n="settings.tab.general">General</button>
-    <button class="settings-tab-btn" data-tab="appearance" onclick="switchSettingsTab('appearance')" data-i18n="settings.tab.appearance">Appearance</button>
-    <button class="settings-tab-btn" data-tab="advanced" onclick="switchSettingsTab('advanced')" data-i18n="settings.tab.advanced">Advanced</button>
-    <button class="settings-tab-btn" data-tab="support" onclick="switchSettingsTab('support')">
+    <button class="settings-tab-btn active" data-tab="general" data-action="switchSettingsTab('general')" data-i18n="settings.tab.general">General</button>
+    <button class="settings-tab-btn" data-tab="appearance" data-action="switchSettingsTab('appearance')" data-i18n="settings.tab.appearance">Appearance</button>
+    <button class="settings-tab-btn" data-tab="advanced" data-action="switchSettingsTab('advanced')" data-i18n="settings.tab.advanced">Advanced</button>
+    <button class="settings-tab-btn" data-tab="support" data-action="switchSettingsTab('support')">
       <span data-i18n="settings.tab.support">App &amp; Support</span>
       <span class="support-tab-badge" id="support-tab-update-badge" style="display:none;" data-i18n="support.badge.update">Update</span>
     </button>
@@ -485,14 +462,14 @@
       <div class="setting-item">
         <div class="setting-info">
           <span class="setting-name" data-i18n="settings.strict_route.name">Strict Route</span>
-          <span class="setting-desc"><span data-i18n="settings.strict_route.desc">Enforce strict routing rules for TUN mode</span> <button class="help-btn-inline" onclick="showHelp('strict_route')">?</button></span>
+          <span class="setting-desc"><span data-i18n="settings.strict_route.desc">Enforce strict routing rules for TUN mode</span> <button class="help-btn-inline" data-action="showHelp('strict_route')">?</button></span>
         </div>
         <label class="toggle-switch"><input type="checkbox" id="toggle-strict-route" checked><span class="toggle-slider"></span></label>
       </div>
       <div class="setting-item">
         <div class="setting-info">
           <span class="setting-name" data-i18n="settings.tls_fragment.name">TLS Fragmentation</span>
-          <span class="setting-desc"><span data-i18n="settings.tls_fragment.desc">Split TLS handshakes to bypass DPI (Xray core)</span> <button class="help-btn-inline" onclick="showHelp('tls_fragment')">?</button></span>
+          <span class="setting-desc"><span data-i18n="settings.tls_fragment.desc">Split TLS handshakes to bypass DPI (Xray core)</span> <button class="help-btn-inline" data-action="showHelp('tls_fragment')">?</button></span>
         </div>
         <label class="toggle-switch"><input type="checkbox" id="toggle-tls-fragment"><span class="toggle-slider"></span></label>
       </div>
@@ -502,14 +479,14 @@
       <div class="setting-item">
         <div class="setting-info">
           <span class="setting-name" data-i18n="settings.remote_dns.name">Remote Secure DNS</span>
-          <span class="setting-desc" data-i18n="settings.remote_dns.desc">DNS server used through proxy tunnel <button class="help-btn-inline" onclick="showHelp('remote_dns')">?</button></span>
+          <span class="setting-desc" data-i18n="settings.remote_dns.desc">DNS server used through proxy tunnel <button class="help-btn-inline" data-action="showHelp('remote_dns')">?</button></span>
         </div>
         <input type="text" id="input-remote-dns" class="setting-input" value="https://8.8.8.8/dns-query" placeholder="Remote DNS" data-i18n-placeholder="settings.remote_dns.placeholder">
       </div>
       <div class="setting-item">
         <div class="setting-info">
           <span class="setting-name" data-i18n="settings.local_dns.name">Direct Local DNS</span>
-          <span class="setting-desc" data-i18n="settings.local_dns.desc">DNS server for direct connections <button class="help-btn-inline" onclick="showHelp('local_dns')">?</button></span>
+          <span class="setting-desc" data-i18n="settings.local_dns.desc">DNS server for direct connections <button class="help-btn-inline" data-action="showHelp('local_dns')">?</button></span>
         </div>
         <input type="text" id="input-local-dns" class="setting-input" value="local" placeholder="Local DNS" data-i18n-placeholder="settings.local_dns.placeholder">
       </div>
@@ -519,7 +496,7 @@
       <div class="setting-item" style="overflow: visible;">
         <div class="setting-info">
           <span class="setting-name" data-i18n="settings.core.name">Core Selection</span>
-          <span class="setting-desc" data-i18n="settings.core.desc">Choose the proxy engine <button class="help-btn-inline" onclick="showHelp('core_selection')">?</button></span>
+          <span class="setting-desc" data-i18n="settings.core.desc">Choose the proxy engine <button class="help-btn-inline" data-action="showHelp('core_selection')">?</button></span>
         </div>
         <div class="custom-dropdown" id="core-dropdown">
           <div class="custom-dropdown-selected" id="core-dropdown-selected"><span data-i18n="settings.core.auto">Auto</span></div>
@@ -531,21 +508,108 @@
             <div class="custom-dropdown-option" data-value="xray">Xray</div>
           </div>
         </div>
-        <!-- Hidden input to store value, if app.js needs an ID 'select-core' -->
+        <!-- Hidden input holding the selected core ID -->
         <input type="hidden" id="select-core" value="auto">
       </div>
     </div>
     <div class="settings-group">
-      <button class="danger-btn" onclick="clearData()" data-i18n="settings.clear_data">Clear All Data</button>
+      <button class="danger-btn" data-action="clearData()" data-i18n="settings.clear_data">Clear All Data</button>
     </div>
-  </div>
+  
+    <div class="settings-group">
+      <h3 class="settings-group-title" data-i18n="settings.group.net_engine">TUN &amp; Network Engine</h3>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.ipv6.name">IPv6 Mode</span>
+          <span class="setting-desc" data-i18n="settings.net.ipv6.desc">block prevents IPv6 leaks; tunnel routes IPv6 via TUN</span>
+        </div>
+        <select id="select-ipv6-mode" class="setting-input net-select">
+          <option value="block">block</option>
+          <option value="auto">auto</option>
+          <option value="tunnel">tunnel</option>
+        </select>
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.stack.name">TUN Stack</span>
+          <span class="setting-desc" data-i18n="settings.net.stack.desc">mixed is recommended for compatibility and speed</span>
+        </div>
+        <select id="select-tun-stack" class="setting-input net-select">
+          <option value="mixed">mixed</option>
+          <option value="system">system</option>
+          <option value="gvisor">gvisor</option>
+        </select>
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.mtu.name">TUN MTU</span>
+          <span class="setting-desc" data-i18n="settings.net.mtu.desc">1280–9000 (1500 default; 9000 jumbo on local NICs only)</span>
+        </div>
+        <input type="number" id="input-tun-mtu" class="setting-input net-port-input" min="1280" max="9000" step="1" value="1500">
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.local_port.name">Local Proxy Port</span>
+          <span class="setting-desc" data-i18n="settings.net.local_port.desc">Mixed HTTP/SOCKS5 port (&gt;=1024)</span>
+        </div>
+        <input type="number" id="input-local-port" class="setting-input net-port-input" min="1024" max="65535" step="1" value="2080">
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.clash_port.name">Clash API Port</span>
+          <span class="setting-desc" data-i18n="settings.net.clash_port.desc">Local authenticated stats port</span>
+        </div>
+        <input type="number" id="input-clash-port" class="setting-input net-port-input" min="1024" max="65535" step="1" value="9090">
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.fakeip.name">FakeIP DNS</span>
+          <span class="setting-desc" data-i18n="settings.net.fakeip.desc">Resolve domains to virtual IPs for faster TUN routing</span>
+        </div>
+        <label class="toggle-switch"><input type="checkbox" id="toggle-fakeip"><span class="toggle-slider"></span></label>
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.block_quic.name">Block QUIC (UDP 443)</span>
+          <span class="setting-desc" data-i18n="settings.net.block_quic.desc">Force browsers onto TCP</span>
+        </div>
+        <label class="toggle-switch"><input type="checkbox" id="toggle-block-quic"><span class="toggle-slider"></span></label>
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.allow_lan.name">Allow LAN</span>
+          <span class="setting-desc" data-i18n="settings.net.allow_lan.desc">Let other devices on your Wi-Fi/LAN use this proxy</span>
+        </div>
+        <label class="toggle-switch"><input type="checkbox" id="toggle-allow-lan"><span class="toggle-slider"></span></label>
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.insecure.name">Allow Insecure TLS (Unsafe)</span>
+          <span class="setting-desc" data-i18n="settings.net.insecure.desc">Disables certificate verification globally.</span>
+        </div>
+        <label class="toggle-switch"><input type="checkbox" id="toggle-allow-insecure-tls"><span class="toggle-slider"></span></label>
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-name" data-i18n="settings.net.auto_failover.name">Auto-Failover</span>
+          <span class="setting-desc" data-i18n="settings.net.auto_failover.desc">Switch to the fastest reachable alternative on repeated failure</span>
+        </div>
+        <label class="toggle-switch"><input type="checkbox" id="toggle-auto-failover"><span class="toggle-slider"></span></label>
+      </div>
+      <div class="net-action-row">
+        <button class="support-check-btn" id="btn-update-geo" type="button">
+          <span data-i18n="geo.update_btn">Update Geo Rules</span>
+        </button>
+      </div>
+    </div>
+</div>
 
   <!-- App & Support Tab -->
   <div id="settings-support" class="settings-pane">
     <div class="settings-group support-group">
       <h3 class="settings-group-title" data-i18n="support.group.links">Community &amp; Support</h3>
 
-      <button class="support-link-card" onclick="openSupportUrl('https://github.com/Official-V/Vxray')">
+      <button class="support-link-card" data-action="openSupportUrl('https://github.com/Official-V/Vxray')">
         <span class="support-link-icon support-link-github">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"></path></svg>
         </span>
@@ -556,7 +620,7 @@
         <svg class="support-link-arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
       </button>
 
-      <button class="support-link-card" onclick="openSupportUrl('https://github.com/Official-V/Vxray/issues')">
+      <button class="support-link-card" data-action="openSupportUrl('https://github.com/Official-V/Vxray/issues')">
         <span class="support-link-icon support-link-issues">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
         </span>
@@ -567,7 +631,7 @@
         <svg class="support-link-arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
       </button>
 
-      <button class="support-link-card" onclick="openSupportUrl('https://t.me/ProjectVxray')">
+      <button class="support-link-card" data-action="openSupportUrl('https://t.me/ProjectVxray')">
         <span class="support-link-icon support-link-telegram">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"></path></svg>
         </span>
@@ -590,7 +654,7 @@
           <span class="support-version-badge" id="support-current-version">v2.2</span>
           <span class="support-hero-tagline" data-i18n="support.hero.tagline">Fast, lightweight proxy client</span>
         </div>
-        <button class="support-check-btn" id="btn-check-updates" onclick="checkForUpdates(true)">
+        <button class="support-check-btn" id="btn-check-updates" data-action="checkForUpdates(true)">
           <svg class="support-check-icon" id="support-check-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
           <span id="support-check-label" data-i18n="support.check_button">Check for Updates</span>
         </button>
@@ -612,7 +676,7 @@
 
       <div class="support-install-row" id="support-install-row">
         <span class="support-ready-text" id="support-ready-text" data-i18n="support.ready_to_install">Download finished. Restart to install the new version.</span>
-        <button class="support-install-btn" id="btn-restart-install" onclick="installDownloadedUpdate()" data-i18n="support.restart_install">Restart &amp; Install</button>
+        <button class="support-install-btn" id="btn-restart-install" data-action="installDownloadedUpdate()" data-i18n="support.restart_install">Restart &amp; Install</button>
       </div>
     </div>
 
@@ -634,9 +698,21 @@
         </div>
       </div>
 
-      <button class="support-copy-btn" id="btn-copy-sysinfo" onclick="copySystemInfo()" data-i18n="support.sysinfo.copy">Copy System Info</button>
+      <button class="support-copy-btn" id="btn-copy-sysinfo" data-action="copySystemInfo()" data-i18n="support.sysinfo.copy">Copy System Info</button>
     </div>
-  </div>
+  
+    <div class="settings-group support-group">
+      <h3 class="settings-group-title" data-i18n="diag.group">Diagnostics &amp; Live Core Logs</h3>
+      <div class="net-action-row" style="margin-bottom: 10px;">
+        <button class="support-check-btn" id="btn-copy-diagnostics" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+          <span data-i18n="diag.copy_bundle">Copy Diagnostic Bundle</span>
+        </button>
+      </div>
+      <div class="diag-logs-label" data-i18n="diag.core_logs">Live Core Logs (500 lines max, secrets redacted)</div>
+      <div id="core-logs-viewer" class="core-logs-viewer" dir="ltr"></div>
+    </div>
+</div>
 </div>
 <!-- Page 4: Speed Test -->
 <div id="page-speedtest" class="page">
@@ -654,7 +730,7 @@
     <!-- Main Content Area -->
     <div class="st-main-content">
       <!-- Big Center GO Button -->
-      <button class="st-btn-go-large" id="st-btn-go-large" onclick="startSpeedTest()" data-i18n="speedtest.go">GO</button>
+      <button class="st-btn-go-large" id="st-btn-go-large" data-action="startSpeedTest()" data-i18n="speedtest.go">GO</button>
 
       <!-- Gauge Area (Hidden initially) -->
       <div class="st-gauge-area" id="st-gauge-area" style="display: none; opacity: 0;">
@@ -673,7 +749,7 @@
       </div>
 
       <!-- Stop Button (Hidden initially) -->
-      <button class="st-btn-stop" id="st-btn-stop" onclick="startSpeedTest()" style="display: none;" data-i18n="speedtest.stop">STOP</button>
+      <button class="st-btn-stop" id="st-btn-stop" data-action="startSpeedTest()" style="display: none;" data-i18n="speedtest.stop">STOP</button>
     </div>
 
     <!-- Results Area -->
@@ -704,7 +780,7 @@
   </div>
 </div>
       <!-- Floating Log Button -->
-      <button class="floating-log-btn" id="btn-logs" onclick="toggleLogs()" title="Show Logs" data-i18n-title="speedtest.show_logs">
+      <button class="floating-log-btn" id="btn-logs" data-action="toggleLogs()" title="Show Logs" data-i18n-title="speedtest.show_logs">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
       </button>
     </main>
@@ -715,7 +791,7 @@
     <div class="stats-modal-content">
       <div class="stats-modal-header">
         <h3 id="stats-modal-title" data-i18n="modal.stats.title">Statistics</h3>
-        <button class="stats-close-btn" onclick="closeStatsModal()">✕</button>
+        <button class="stats-close-btn" data-action="closeStatsModal()">✕</button>
       </div>
       <div class="stats-modal-body">
         <div class="stats-info-row">
@@ -756,7 +832,7 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
           <h3 id="edit-sub-modal-title" style="font-size: 16.5px;" data-i18n="modal.edit_sub.title">Edit Subscription</h3>
         </div>
-        <button class="stats-close-btn" onclick="closeEditSubModal()">✕</button>
+        <button class="stats-close-btn" data-action="closeEditSubModal()">✕</button>
       </div>
 
       <div class="stats-modal-body edit-sub-modal-body">
@@ -775,7 +851,7 @@
           <div class="setting-item" style="flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 0; padding: 12px 16px;">
             <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
               <span class="setting-name" style="font-size: 13.5px;" data-i18n="edit_sub.url">Subscription URL</span>
-              <button id="btn-edit-copy-url" onclick="copyCurrentEditUrl()" style="background: none; border: none; color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; gap: 4px; font-size: 11.5px; transition: color 0.15s ease;">
+              <button id="btn-edit-copy-url" data-action="copyCurrentEditUrl()" style="background: none; border: none; color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; gap: 4px; font-size: 11.5px; transition: color 0.15s ease;">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="3" ry="3"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                 <span data-i18n="edit_sub.copy_url">Copy URL</span>
               </button>
@@ -808,11 +884,11 @@
               </div>
             </div>
             <div class="interval-chips" style="margin-top: 2px;">
-              <button class="interval-chip" data-hours="1" onclick="selectIntervalChip(1)" style="padding: 4px 10px; font-size: 11.5px;">1h</button>
-              <button class="interval-chip" data-hours="4" onclick="selectIntervalChip(4)" style="padding: 4px 10px; font-size: 11.5px;">4h</button>
-              <button class="interval-chip" data-hours="12" onclick="selectIntervalChip(12)" style="padding: 4px 10px; font-size: 11.5px;">12h</button>
-              <button class="interval-chip" data-hours="24" onclick="selectIntervalChip(24)" style="padding: 4px 10px; font-size: 11.5px;">24h</button>
-              <button class="interval-chip" data-hours="48" onclick="selectIntervalChip(48)" style="padding: 4px 10px; font-size: 11.5px;">48h</button>
+              <button class="interval-chip" data-hours="1" data-action="selectIntervalChip(1)" style="padding: 4px 10px; font-size: 11.5px;">1h</button>
+              <button class="interval-chip" data-hours="4" data-action="selectIntervalChip(4)" style="padding: 4px 10px; font-size: 11.5px;">4h</button>
+              <button class="interval-chip" data-hours="12" data-action="selectIntervalChip(12)" style="padding: 4px 10px; font-size: 11.5px;">12h</button>
+              <button class="interval-chip" data-hours="24" data-action="selectIntervalChip(24)" style="padding: 4px 10px; font-size: 11.5px;">24h</button>
+              <button class="interval-chip" data-hours="48" data-action="selectIntervalChip(48)" style="padding: 4px 10px; font-size: 11.5px;">48h</button>
             </div>
           </div>
         </div>
@@ -850,7 +926,7 @@
         </div>
 
         <!-- Save Button -->
-        <button class="btn-primary" style="width: 100%; justify-content: center; margin-top: 6px; border-radius: 10px; height: 40px; font-size: 14px; font-weight: 600;" onclick="saveSubscriptionEdits()" data-i18n="edit_sub.save">Save Changes</button>
+        <button class="btn-primary" style="width: 100%; justify-content: center; margin-top: 6px; border-radius: 10px; height: 40px; font-size: 14px; font-weight: 600;" data-action="saveSubscriptionEdits()" data-i18n="edit_sub.save">Save Changes</button>
       </div>
     </div>
   </div>
@@ -868,20 +944,20 @@
             <p style="font-size: 11.5px; color: var(--text-secondary); margin: 2px 0 0 0;" data-i18n="modal.import.desc">Add one or multiple proxy links &amp; subscription URLs</p>
           </div>
         </div>
-        <button class="stats-close-btn" onclick="closeImportModal()">✕</button>
+        <button class="stats-close-btn" data-action="closeImportModal()">✕</button>
       </div>
 
       <div class="stats-modal-body" style="padding: 14px 20px 18px 20px; display: flex; flex-direction: column; gap: 10px;">
-        <textarea id="txt-import-content" class="import-textarea" placeholder="Paste server links (vless://, vmess://, etc.) or subscription URLs here...&#10;Batch import supported: paste multiple links separated by newlines or spaces." data-i18n-placeholder="import.placeholder" spellcheck="false" autocomplete="off" oninput="updateImportPreview()"></textarea>
+        <textarea id="txt-import-content" class="import-textarea" placeholder="Paste server links (vless://, vmess://, etc.) or subscription URLs here...&#10;Batch import supported: paste multiple links separated by newlines or spaces." data-i18n-placeholder="import.placeholder" spellcheck="false" autocomplete="off"></textarea>
 
         <!-- Toolbar under textarea -->
         <div class="import-toolbar">
           <div style="display: flex; align-items: center; gap: 8px;">
-            <button class="import-sub-btn" onclick="pasteFromClipboard()" style="display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 6px 12px; border-radius: 8px; background: var(--ov-008); border: 1px solid var(--ov-012); color: var(--solid); cursor: pointer;">
+            <button class="import-sub-btn" data-action="pasteFromClipboard()" style="display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 6px 12px; border-radius: 8px; background: var(--ov-008); border: 1px solid var(--ov-012); color: var(--solid); cursor: pointer;">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
               <span data-i18n="import.paste">Paste from Clipboard</span>
             </button>
-            <button class="import-sub-btn" onclick="clearImportText()" style="font-size: 12px; padding: 6px 12px; border-radius: 8px; background: transparent; border: 1px solid var(--ov-008); color: var(--text-secondary); cursor: pointer;" data-i18n="import.clear">
+            <button class="import-sub-btn" data-action="clearImportText()" style="font-size: 12px; padding: 6px 12px; border-radius: 8px; background: transparent; border: 1px solid var(--ov-008); color: var(--text-secondary); cursor: pointer;" data-i18n="import.clear">
               Clear
             </button>
           </div>
@@ -896,8 +972,8 @@
 
         <!-- Action row -->
         <div style="display: flex; gap: 10px; margin-top: 6px;">
-          <button onclick="closeImportModal()" style="flex: 1; height: 40px; border-radius: 10px; background: var(--ov-005); border: 1px solid var(--ov-012); color: var(--text-secondary); font-size: 13.5px; font-weight: 500; cursor: pointer;" data-i18n="common.cancel">Cancel</button>
-          <button id="btn-do-import" class="btn-primary" onclick="executeBatchImport()" style="flex: 2; height: 40px; border-radius: 10px; font-size: 14px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px;" disabled>
+          <button data-action="closeImportModal()" style="flex: 1; height: 40px; border-radius: 10px; background: var(--ov-005); border: 1px solid var(--ov-012); color: var(--text-secondary); font-size: 13.5px; font-weight: 500; cursor: pointer;" data-i18n="common.cancel">Cancel</button>
+          <button id="btn-do-import" class="btn-primary" data-action="executeBatchImport()" style="flex: 2; height: 40px; border-radius: 10px; font-size: 14px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px;" disabled>
             <span data-i18n="import.import">Import</span>
           </button>
         </div>
@@ -910,13 +986,13 @@
     <div class="help-modal-content">
       <div class="help-modal-header">
         <div class="help-lang-switcher">
-          <button class="help-lang-btn active" data-lang="en" onclick="switchHelpLang('en')">EN</button>
-          <button class="help-lang-btn" data-lang="fa" onclick="switchHelpLang('fa')">فا</button>
-          <button class="help-lang-btn" data-lang="ru" onclick="switchHelpLang('ru')">RU</button>
-          <button class="help-lang-btn" data-lang="zh" onclick="switchHelpLang('zh')">中文</button>
-          <button class="help-lang-btn" data-lang="tr" onclick="switchHelpLang('tr')">TR</button>
+          <button class="help-lang-btn active" data-lang="en" data-action="switchHelpLang('en')">EN</button>
+          <button class="help-lang-btn" data-lang="fa" data-action="switchHelpLang('fa')">فا</button>
+          <button class="help-lang-btn" data-lang="ru" data-action="switchHelpLang('ru')">RU</button>
+          <button class="help-lang-btn" data-lang="zh" data-action="switchHelpLang('zh')">中文</button>
+          <button class="help-lang-btn" data-lang="tr" data-action="switchHelpLang('tr')">TR</button>
         </div>
-        <button class="help-close-btn" onclick="closeHelp()">✕</button>
+        <button class="help-close-btn" data-action="closeHelp()">✕</button>
       </div>
       <div class="help-modal-body" id="help-modal-body"></div>
     </div>
@@ -930,7 +1006,7 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
           <h3 style="font-size: 16.5px;" data-i18n="modal.edit_server.title">Edit Server</h3>
         </div>
-        <button class="stats-close-btn" onclick="closeEditServerModal()">✕</button>
+        <button class="stats-close-btn" data-action="closeEditServerModal()">✕</button>
       </div>
 
       <div class="stats-modal-body" style="padding: 18px 24px;">
@@ -970,8 +1046,8 @@
         
         <!-- Action row -->
         <div style="display: flex; gap: 10px; margin-top: 24px;">
-          <button onclick="closeEditServerModal()" style="flex: 1; height: 42px; border-radius: 10px; background: var(--ov-005); border: 1px solid var(--ov-012); color: var(--text-secondary); font-size: 14px; font-weight: 500; cursor: pointer; transition: all 0.2s;" data-i18n="common.cancel">Cancel</button>
-          <button class="btn-primary" onclick="saveServerEdits()" style="flex: 1; height: 42px; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer; transition: all 0.2s;" data-i18n="common.save">Save</button>
+          <button data-action="closeEditServerModal()" style="flex: 1; height: 42px; border-radius: 10px; background: var(--ov-005); border: 1px solid var(--ov-012); color: var(--text-secondary); font-size: 14px; font-weight: 500; cursor: pointer; transition: all 0.2s;" data-i18n="common.cancel">Cancel</button>
+          <button class="btn-primary" data-action="saveServerEdits()" style="flex: 1; height: 42px; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer; transition: all 0.2s;" data-i18n="common.save">Save</button>
         </div>
       </div>
     </div>
@@ -980,7 +1056,7 @@
   <script src="i18n-strings.js"></script>
   <script src="i18n-help.js"></script>
   <script src="i18n.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>
 

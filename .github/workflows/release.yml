@@ -61,19 +61,23 @@ jobs:
 
       - name: Ensure Linux core binaries are present
         run: |
+          SB_VER=$(node -p "require('./scripts/core-versions.json').singBox")
+          XR_VER=$(node -p "require('./scripts/core-versions.json').xray")
           mkdir -p bin-linux
           if [ ! -f bin-linux/sing-box ]; then
-            echo "Fetching sing-box v1.14.4 for Linux amd64..."
-            curl -sL https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz | tar -xz -C bin-linux --strip-components=1 sing-box-1.14.4-linux-amd64/sing-box
+            echo "Fetching sing-box v${SB_VER} for Linux amd64..."
+            curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-linux-amd64.tar.gz" | tar -xz -C bin-linux --strip-components=1 "sing-box-${SB_VER}-linux-amd64/sing-box"
             chmod +x bin-linux/sing-box
           fi
           if [ ! -f bin-linux/xray ]; then
-            echo "Fetching Xray v26.10.31 for Linux amd64..."
-            curl -sLo /tmp/xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip
+            echo "Fetching Xray v${XR_VER} for Linux amd64..."
+            curl -fsSL -o /tmp/xray.zip "https://github.com/XTLS/Xray-core/releases/download/v${XR_VER}/Xray-linux-64.zip"
             unzip -q -o /tmp/xray.zip xray -d bin-linux
             chmod +x bin-linux/xray
             rm -f /tmp/xray.zip
           fi
+          cp -f bin/*.srs bin-linux/ 2>/dev/null || true
+          node scripts/core-versions.js --dir bin-linux --ext ""
           if [ ! -f bin-linux/geoip.dat ]; then
             echo "Fetching geoip.dat..."
             curl -sLo bin-linux/geoip.dat https://github.com/v2fly/geoip/releases/latest/download/geoip.dat
@@ -84,7 +88,9 @@ jobs:
           fi
 
       - name: Build Linux AppImage and deb
-        run: node build-linux.js
+        run: |
+          node build-linux.js
+          node verify-frontend.js
 
       - name: Upload Linux assets to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -117,36 +123,50 @@ jobs:
       - name: Install Node dependencies
         run: npm ci || npm install
 
+      - name: Verify bundled x64 cores match pinned versions
+        run: node scripts/core-versions.js --dir bin --ext .exe
+
       - name: Build Windows x64 installer
-        run: npm run build
+        run: |
+          npm run build
+          node verify-frontend.js
 
       - name: Stage 32-bit core binaries into bin-x86
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $pins = Get-Content scripts/core-versions.json -Raw | ConvertFrom-Json
+          $sbVer = $pins.singBox
+          $xrVer = $pins.xray
+          $wtVer = $pins.wintun
           New-Item -ItemType Directory -Force -Path bin-x86, _dl | Out-Null
 
-          curl.exe -sSL -o _dl/sb32.zip https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-386.zip
+          curl.exe -sSL -o _dl/sb32.zip "https://github.com/SagerNet/sing-box/releases/download/v$sbVer/sing-box-$sbVer-windows-386.zip"
           Expand-Archive -Path _dl/sb32.zip -DestinationPath _dl/sb32 -Force
           $sbExe = Get-ChildItem -Path _dl/sb32 -Recurse -Filter sing-box.exe | Select-Object -First 1
           Copy-Item -Force $sbExe.FullName bin-x86/sing-box.exe
 
-          curl.exe -sSL -o _dl/xr32.zip https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-32.zip
+          curl.exe -sSL -o _dl/xr32.zip "https://github.com/XTLS/Xray-core/releases/download/v$xrVer/Xray-windows-32.zip"
           Expand-Archive -Path _dl/xr32.zip -DestinationPath _dl/xr32 -Force
           $xrExe = Get-ChildItem -Path _dl/xr32 -Recurse -Filter xray.exe | Select-Object -First 1
           Copy-Item -Force $xrExe.FullName bin-x86/xray.exe
 
-          curl.exe -sSL -o _dl/wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          curl.exe -sSL -o _dl/wintun.zip "https://www.wintun.net/builds/wintun-$wtVer.zip"
           Expand-Archive -Path _dl/wintun.zip -DestinationPath _dl/wintun -Force
           $wintunDll = Get-ChildItem -Path _dl/wintun -Recurse -Filter wintun.dll | Where-Object { $_.Directory.Name -eq 'x86' } | Select-Object -First 1
           Copy-Item -Force $wintunDll.FullName bin-x86/wintun.dll
 
           Copy-Item -Force bin/geoip.dat bin-x86/geoip.dat
           Copy-Item -Force bin/geosite.dat bin-x86/geosite.dat
+          Copy-Item -Force bin/*.srs bin-x86/
           Remove-Item -Recurse -Force _dl
+          node scripts/core-versions.js --dir bin-x86 --ext .exe
 
       - name: Build Windows x32 installer
-        run: npm run build:32
+        shell: pwsh
+        run: |
+          npm run build:32
+          node verify-frontend.js i686-pc-windows-msvc
 
       - name: Normalize Windows x32 installer name
         run: node rename-installer.js

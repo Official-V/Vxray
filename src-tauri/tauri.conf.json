@@ -23,12 +23,14 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://flagcdn.com; connect-src 'self' ipc: http://ipc.localhost https://speed.cloudflare.com https://www.aparat.com https://api.github.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -36,20 +38,24 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "../bin/sing-box.exe",
-      "../bin/xray.exe",
-      "../bin/geoip.dat",
-      "../bin/geosite.dat",
-      "../bin/wintun.dll"
-    ],
+    "resources": {
+      "../bin/sing-box.exe": "bin/sing-box.exe",
+      "../bin/xray.exe": "bin/xray.exe",
+      "../bin/geoip.dat": "bin/geoip.dat",
+      "../bin/geosite.dat": "bin/geosite.dat",
+      "../bin/wintun.dll": "bin/wintun.dll",
+      "../bin/geoip-ir.srs": "bin/geoip-ir.srs",
+      "../bin/geosite-ir.srs": "bin/geosite-ir.srs",
+      "../bin/geosite-category-ads-all.srs": "bin/geosite-category-ads-all.srs"
+    },
     "publisher": "Vxray",
     "windows": {
       "nsis": {
         "installMode": "perMachine",
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
-        "template": "installer.nsi"
+        "template": "installer.nsi",
+        "installerHooks": "hooks.nsh"
       }
     }
   }

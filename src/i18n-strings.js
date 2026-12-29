@@ -215,6 +215,7 @@ const I18N_STRINGS = {
   "settings.group.theme": { en: "Theme & Display", fa: "تم و نمایش", ru: "Тема и отображение", zh: "主题与显示", tr: "Tema ve Görüntü" },
   "settings.theme.name": { en: "Light Theme", fa: "تم روشن", ru: "Светлая тема", zh: "浅色主题", tr: "Açık Tema" },
   "settings.theme.desc": { en: "Flip the whole interface to a light palette", fa: "کل رابط رو به یه پالت روشن تغییر بده", ru: "Переключить весь интерфейс на светлую палитру", zh: "将整个界面切换为浅色配色", tr: "Tüm arayüzü açık bir palete çevir" },
+  "settings.theme.picker_desc": { en: "Choose a signature palette — updates the entire app, taskbar icon, and system tray icon live", fa: "یک تم اختصاصی انتخاب کنید — ظاهر کل برنامه، آیکون تسکبار و سیستم تری همزمان تغییر می‌کند", ru: "Выберите фирменную палитру — мгновенно меняет интерфейс, значок на панели задач и в трее", zh: "选择专属配色主题 — 实时同步整个界面、任务栏图标与系统托盘图标", tr: "Özel bir tema seçin — tüm uygulama, görev çubuğu ve sistem tepsisi simgesi anında değişir" },
   "settings.theme.active": { en: "Active", fa: "فعال", ru: "Активна", zh: "已启用", tr: "Etkin" },
   "settings.group.server_layout": { en: "Server List Layout", fa: "چیدمان لیست سرورها", ru: "Вид списка серверов", zh: "服务器列表布局", tr: "Sunucu Listesi Düzeni" },
   "settings.server_layout.desc": { en: "Choose the plate size and density for server rows", fa: "اندازه و فشردگی پلیت‌های سرورها را انتخاب کنید", ru: "Выберите размер и плотность карточек серверов", zh: "选择服务器列表卡片的尺寸与密度", tr: "Sunucu satırlarının boyutunu ve yoğunluğunu seçin" },

@@ -27,10 +27,12 @@
     // backend afterwards, so a stale or empty mirror can never strand the user in the
     // wrong theme.
     try {
+      var validThemes = ['dark', 'light', 'silver-steel', 'carbon', 'crimson', 'oxblood', 'phthalo', 'viridian', 'petrol', 'prussian', 'cobalt', 'amethyst', 'sakura', 'blush', 'mauve-taupe'];
+      var lightThemes = ['light', 'silver-steel', 'blush'];
       var savedTheme = localStorage.getItem('vxray_theme');
-      if (savedTheme === 'light' || savedTheme === 'dark') {
-        document.documentElement.setAttribute('data-theme', savedTheme);
-      }
+      if (validThemes.indexOf(savedTheme) === -1) savedTheme = 'dark';
+      document.documentElement.setAttribute('data-theme', savedTheme);
+      document.documentElement.setAttribute('data-theme-mode', lightThemes.indexOf(savedTheme) !== -1 ? 'light' : 'dark');
       var savedLayout = localStorage.getItem('vxray_server_layout');
       if (savedLayout === 'comfortable' || savedLayout === 'compact' || savedLayout === 'list' || savedLayout === 'grid') {
         document.documentElement.setAttribute('data-server-layout', savedLayout);
@@ -515,13 +517,8 @@
   <div id="settings-appearance" class="settings-pane">
     <div class="settings-group">
       <h3 class="settings-group-title" data-i18n="settings.group.theme">Theme & Display</h3>
-      <div class="setting-item">
-        <div class="setting-info">
-          <span class="setting-name" data-i18n="settings.theme.name">Light Theme</span>
-          <span class="setting-desc" data-i18n="settings.theme.desc">Switch the interface to a light palette</span>
-        </div>
-        <label class="toggle-switch"><input type="checkbox" id="toggle-light-theme"><span class="toggle-slider"></span></label>
-      </div>
+      <div class="layout-picker-subtitle" data-i18n="settings.theme.picker_desc">Choose a signature palette — updates the entire app, taskbar icon, and system tray icon live</div>
+      <div class="theme-picker-grid" id="theme-picker-grid" role="radiogroup" aria-label="App Theme"></div>
     </div>
 
     <div class="settings-group">

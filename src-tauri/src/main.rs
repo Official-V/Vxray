@@ -854,9 +854,23 @@ fn main() {
                 apply_tray_toolwindow_style(&tray_win);
             }
 
+            let startup_theme = {
+                let settings_state = app.state::<Mutex<SettingsManager>>();
+                let s = settings_state.lock().unwrap();
+                crate::core::theme_icons::normalize_theme_id(&s.settings.ui.theme).to_string()
+            };
+            let initial_icon = crate::core::theme_icons::load_theme_icon(&startup_theme)
+                .ok()
+                .or_else(|| app.default_window_icon().cloned())
+                .unwrap();
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_icon(initial_icon.clone());
+            }
+
             #[cfg(windows)]
-            let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+            let _tray = TrayIconBuilder::with_id(crate::core::theme_icons::MAIN_TRAY_ID)
+                .icon(initial_icon)
                 .tooltip("Vxray")
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -888,9 +902,9 @@ fn main() {
                 let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 let show_i = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
-                TrayIconBuilder::new()
+                TrayIconBuilder::with_id(crate::core::theme_icons::MAIN_TRAY_ID)
                     .menu(&menu)
-                    .icon(app.default_window_icon().unwrap().clone())
+                    .icon(initial_icon)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "quit" => quit_app_cleanly(app),
                         "show" => show_main_window(app),

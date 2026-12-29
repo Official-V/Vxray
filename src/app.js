@@ -27,16 +27,116 @@ const btnTest = document.getElementById('btn-test');
 const btnLogs = document.getElementById('btn-logs');
 const statusLabel = document.getElementById('status-label');
 
-// Sets html[data-theme] and mirrors it to localStorage. The mirror is what the
-// pre-paint script in index.html reads on the next launch so the window never opens in
-// the wrong theme and flips; the backend copy is the authoritative record.
+// 15 signature palettes (names stay strictly untranslated across all locales)
+const THEME_CATALOG = [
+  { id: 'dark', name: 'Obsidian', light: false, swatch: '#131313', accent: '#ffffff', iconBg1: '#1c1c20', iconBg2: '#050506', iconRim: 'rgba(255,255,255,0.22)', iconFg1: '#ffffff', iconFg2: '#e4e4e7' },
+  { id: 'light', name: 'Alabaster', light: true, swatch: '#f8fafc', accent: '#0f172a', iconBg1: '#ffffff', iconBg2: '#dde3ec', iconRim: 'rgba(15,23,42,0.22)', iconFg1: '#0f172a', iconFg2: '#334155' },
+  { id: 'silver-steel', name: 'Silver Steel', light: true, swatch: '#bcc4d0', accent: '#0b0d11', iconBg1: '#f3f6fa', iconBgMid: '#9ba5b5', iconBg2: '#758092', iconRim: 'rgba(255,255,255,0.75)', iconFg1: '#090b0e', iconFg2: '#1e2532' },
+  { id: 'carbon', name: 'Carbon', light: false, swatch: '#20252c', accent: '#ffffff', iconBg1: '#3d4451', iconBg2: '#111317', iconRim: 'rgba(255,255,255,0.28)', iconFg1: '#ffffff', iconFg2: '#cbd5e1' },
+  { id: 'crimson', name: 'Crimson Velvet', light: false, swatch: '#290c13', accent: '#ffffff', iconBg1: '#a31b24', iconBg2: '#2a0609', iconRim: 'rgba(254,202,202,0.34)', iconFg1: '#ffffff', iconFg2: '#fecaca' },
+  { id: 'oxblood', name: 'Oxblood', light: false, swatch: '#220e11', accent: '#fbf5ee', iconBg1: '#5c141c', iconBg2: '#160406', iconRim: 'rgba(236,192,184,0.32)', iconFg1: '#fbf5ee', iconFg2: '#e6beb7' },
+  { id: 'phthalo', name: 'Phthalo Green', light: false, swatch: '#0f2e1f', accent: '#ffffff', iconBg1: '#174e34', iconBg2: '#04120b', iconRim: 'rgba(255,255,255,0.30)', iconFg1: '#ffffff', iconFg2: '#e6f5ed' },
+  { id: 'viridian', name: 'Viridian Green', light: false, swatch: '#184640', accent: '#ffffff', iconBg1: '#40826d', iconBg2: '#0c2b25', iconRim: 'rgba(255,255,255,0.34)', iconFg1: '#ffffff', iconFg2: '#e6fbf6' },
+  { id: 'petrol', name: 'Petrol Blue', light: false, swatch: '#0f3846', accent: '#ffffff', iconBg1: '#17596b', iconBg2: '#051921', iconRim: 'rgba(186,236,248,0.34)', iconFg1: '#ffffff', iconFg2: '#cff4fc' },
+  { id: 'prussian', name: 'Prussian Blue', light: false, swatch: '#0c2b46', accent: '#ffffff', iconBg1: '#004b80', iconBg2: '#021324', iconRim: 'rgba(186,230,253,0.34)', iconFg1: '#ffffff', iconFg2: '#bae6fd' },
+  { id: 'cobalt', name: 'Cobalt Abyss', light: false, swatch: '#111c31', accent: '#7dd3fc', iconBg1: '#102e5e', iconBg2: '#050c1a', iconRim: 'rgba(125,211,252,0.34)', iconFg1: '#f0f9ff', iconFg2: '#38bdf8' },
+  { id: 'amethyst', name: 'Amethyst Velvet', light: false, swatch: '#17132b', accent: '#c4b5fd', iconBg1: '#331d70', iconBg2: '#0d0820', iconRim: 'rgba(196,181,253,0.34)', iconFg1: '#f5f3ff', iconFg2: '#a78bfa' },
+  { id: 'sakura', name: 'Sakura Silk', light: false, swatch: '#1c1119', accent: '#f9a8d4', iconBg1: '#451432', iconBg2: '#14060f', iconRim: 'rgba(249,168,212,0.34)', iconFg1: '#fff1f7', iconFg2: '#f472b6' },
+  { id: 'blush', name: 'Blush Cloud', light: true, swatch: '#ffeef4', accent: '#be185d', iconBg1: '#ffe5f0', iconBg2: '#f9c5df', iconRim: 'rgba(190,24,93,0.28)', iconFg1: '#9d174d', iconFg2: '#db2777' },
+  { id: 'mauve-taupe', name: 'Mauve Taupe', light: false, swatch: '#33292d', accent: '#faf6f7', iconBg1: '#915f6d', iconBg2: '#2e2025', iconRim: 'rgba(245,228,233,0.32)', iconFg1: '#fff9fa', iconFg2: '#e9d6dc' },
+];
+
+const VALID_THEMES = new Set(THEME_CATALOG.map((t) => t.id));
+const LIGHT_THEMES = new Set(THEME_CATALOG.filter((t) => t.light).map((t) => t.id));
+
+function isLightThemeMode() {
+  return document.documentElement.getAttribute('data-theme-mode') === 'light';
+}
+
+function getThemePaletteColors() {
+  const cs = getComputedStyle(document.documentElement);
+  const isLight = isLightThemeMode();
+  return {
+    isLight,
+    good: cs.getPropertyValue('--success').trim() || (isLight ? '#16a34a' : '#4ade80'),
+    goodRgb: cs.getPropertyValue('--success-rgb').trim() || (isLight ? '22, 163, 74' : '74, 222, 128'),
+    warn: cs.getPropertyValue('--warning').trim() || (isLight ? '#b45309' : '#facc15'),
+    warnRgb: cs.getPropertyValue('--warning-rgb').trim() || (isLight ? '180, 83, 9' : '250, 204, 21'),
+    bad: cs.getPropertyValue('--error').trim() || (isLight ? '#dc2626' : '#f87171'),
+    badRgb: cs.getPropertyValue('--error-rgb').trim() || (isLight ? '220, 38, 38' : '248, 113, 113'),
+    solid: cs.getPropertyValue('--solid').trim() || (isLight ? '#0a0a0a' : '#ffffff'),
+    solidRgb: cs.getPropertyValue('--solid-rgb').trim() || (isLight ? '15, 23, 42' : '255, 255, 255'),
+    grid: cs.getPropertyValue('--ov-006').trim() || (isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.06)'),
+  };
+}
+
+function buildThemeIconSvg(t) {
+  const uid = 'vxti-' + t.id;
+  const stops = t.iconBgMid
+    ? `<stop offset="0%" stop-color="${t.iconBg1}"/><stop offset="44%" stop-color="${t.iconBgMid}"/><stop offset="72%" stop-color="${t.iconBg1}"/><stop offset="100%" stop-color="${t.iconBg2}"/>`
+    : `<stop offset="0%" stop-color="${t.iconBg1}"/><stop offset="100%" stop-color="${t.iconBg2}"/>`;
+  return `<svg viewBox="0 0 100 100" width="28" height="28" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">` +
+    `<defs>` +
+    `<linearGradient id="${uid}-bg" x1="10%" y1="6%" x2="90%" y2="94%">${stops}</linearGradient>` +
+    `<linearGradient id="${uid}-fg" x1="20%" y1="15%" x2="80%" y2="85%"><stop offset="0%" stop-color="${t.iconFg1}"/><stop offset="100%" stop-color="${t.iconFg2}"/></linearGradient>` +
+    `</defs>` +
+    `<rect x="2" y="2" width="96" height="96" rx="24" fill="url(#${uid}-bg)" stroke="${t.iconRim}" stroke-width="2.2"/>` +
+    `<g fill="url(#${uid}-fg)">` +
+    `<polygon points="17.5,29 29.8,29 41.5,59.5 53.2,29 64.8,29 45.8,74 37.2,74"/>` +
+    `<polygon points="70.5,29 75,29 78.4,34.4 81.8,29 86.3,29 80.7,37.4 86.7,46 82.2,46 78.4,40.3 74.6,46 70.1,46 76.1,37.4"/>` +
+    `</g></svg>`;
+}
+
+function renderThemePicker() {
+  const grid = document.getElementById('theme-picker-grid');
+  if (!grid || grid.dataset.rendered === '1') return;
+  const active = document.documentElement.getAttribute('data-theme') || 'dark';
+  const frag = document.createDocumentFragment();
+  for (const theme of THEME_CATALOG) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'theme-option-card' + (theme.id === active ? ' active' : '');
+    btn.setAttribute('data-theme-id', theme.id);
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', theme.id === active ? 'true' : 'false');
+    btn.onclick = () => selectTheme(theme.id);
+    btn.innerHTML =
+      `<div class="theme-card-top">` +
+      `<span class="theme-card-icon">${buildThemeIconSvg(theme)}</span>` +
+      `<span class="theme-card-swatches"><i style="background:${theme.swatch}"></i><b style="background:${theme.accent}"></b></span>` +
+      `</div>` +
+      `<span class="theme-card-name" dir="ltr">${theme.name}</span>` +
+      `<span class="theme-card-check" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>`;
+    frag.appendChild(btn);
+  }
+  grid.appendChild(frag);
+  grid.dataset.rendered = '1';
+}
+
+// Sets html[data-theme] + html[data-theme-mode] and mirrors to localStorage so the
+// pre-paint script in index.html restores the exact theme on next launch with zero flash.
 function applyTheme(theme) {
-  if (theme !== 'light' && theme !== 'dark') theme = 'dark';
-  document.documentElement.setAttribute('data-theme', theme);
-  try { localStorage.setItem('vxray_theme', theme); } catch (_) {}
-  const toggle = document.getElementById('toggle-light-theme');
-  if (toggle && toggle.checked !== (theme === 'light')) toggle.checked = (theme === 'light');
+  const id = VALID_THEMES.has(theme) ? theme : 'dark';
+  const mode = LIGHT_THEMES.has(id) ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', id);
+  document.documentElement.setAttribute('data-theme-mode', mode);
+  try { localStorage.setItem('vxray_theme', id); } catch (_) {}
+  renderThemePicker();
+  document.querySelectorAll('#theme-picker-grid .theme-option-card').forEach((card) => {
+    const isActive = card.getAttribute('data-theme-id') === id;
+    card.classList.toggle('active', isActive);
+    card.setAttribute('aria-checked', isActive ? 'true' : 'false');
+  });
   if (typeof updateSmartDash === 'function') updateSmartDash(_lastDashState, _lastDashPing);
+  if (typeof drawSpeedSparkline === 'function') drawSpeedSparkline();
+  if (typeof drawDownloadWave === 'function') drawDownloadWave();
+}
+
+function selectTheme(theme) {
+  const id = VALID_THEMES.has(theme) ? theme : 'dark';
+  applyTheme(id);
+  invoke('set_theme', { theme: id })
+    .catch((err) => console.error('Failed to save theme:', err));
 }
 
 const VALID_SERVER_LAYOUTS = new Set(['comfortable', 'compact', 'list', 'grid']);
@@ -201,9 +301,11 @@ function updateSmartDash(state, pingMs = null) {
     subtitle.textContent = activeName || t(isTun ? 'status.global_tunnel' : 'status.system_proxy');
 
     if (pingMs === 'Timeout') {
-      setTitlebarPing('ERR', '#f87171');
+      const pal = getThemePaletteColors();
+      setTitlebarPing('ERR', pal.bad);
     } else if (!isPingEnabled) {
-      setTitlebarPing('', '#4ade80');
+      const pal = getThemePaletteColors();
+      setTitlebarPing('', pal.good);
     } else {
       if (pingMs === null) {
         if (rimPing && rimPing.textContent && rimPing.textContent.includes('ms')) {
@@ -212,10 +314,8 @@ function updateSmartDash(state, pingMs = null) {
           setTitlebarPing('···', 'var(--text-faint)');
         }
       } else {
-        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-        const pingColor = pingMs < 250
-          ? (isLight ? '#16a34a' : '#4ade80')
-          : (pingMs < 500 ? (isLight ? '#ca8a04' : '#facc15') : (isLight ? '#dc2626' : '#f87171'));
+        const pal = getThemePaletteColors();
+        const pingColor = pingMs < 250 ? pal.good : (pingMs < 500 ? pal.warn : pal.bad);
         setTitlebarPing(pingMs + ' ms', pingColor);
       }
     }
@@ -4227,8 +4327,9 @@ function drawDownloadSparkline() {
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, cssW, cssH);
 
-  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-  const strokeRgb = isLight ? '15, 23, 42' : '255, 255, 255';
+  const pal = getThemePaletteColors();
+  const isLight = pal.isLight;
+  const strokeRgb = pal.solidRgb;
   const samples = dlSpeedHistory;
   const peak = Math.max(64 * 1024, ...samples) * 1.15;
   const padX = 5;
@@ -5129,16 +5230,8 @@ function initSettingsListeners() {
   const localDns = document.getElementById('input-local-dns');
   const coreSelect = document.getElementById('select-core');
 
-  // Light theme. The whole palette is one html[data-theme] attribute -- the stylesheet
-  // carries the inverted values -- so applying it is an attribute set, not a class swap.
-  const lightThemeToggle = document.getElementById('toggle-light-theme');
-  if (lightThemeToggle) {
-    lightThemeToggle.addEventListener('change', (e) => {
-      applyTheme(e.target.checked ? 'light' : 'dark');
-      invoke('set_theme', { theme: e.target.checked ? 'light' : 'dark' })
-        .catch((err) => console.error('Failed to save theme:', err));
-    });
-  }
+  // Render the 15-theme visual picker inside Settings -> Appearance
+  renderThemePicker();
   
   if (autoStart) autoStart.addEventListener('change', async () => {
     const enabled = autoStart.checked;
@@ -6125,11 +6218,15 @@ function paintUsageGraph(canvas) {
     chrome.btnHourly.classList.toggle('active', state.mode === 'hourly');
 
     const rootStyle = getComputedStyle(document.documentElement);
+    const pal = getThemePaletteColors();
     state.colors = {
       grid: rootStyle.getPropertyValue('--ov-006').trim() || 'rgba(255,255,255,0.06)',
       axis: rootStyle.getPropertyValue('--text-faint').trim() || '#888888',
       dotFill: rootStyle.getPropertyValue('--solid-inv').trim() || '#000000',
       crosshair: rootStyle.getPropertyValue('--ov-035').trim() || 'rgba(255,255,255,0.35)',
+      line: pal.good,
+      lineRgb: pal.goodRgb,
+      ringStroke: pal.isLight ? '#ffffff' : (rootStyle.getPropertyValue('--solid').trim() || '#ffffff'),
     };
 
     state.series = buildUsageSeries(state.dailyUsage, state.hourlyUsage, state.mode);
@@ -6158,8 +6255,8 @@ function paintUsageGraph(canvas) {
     state.dataDirty = false;
   }
 
-  const { grid, axis, dotFill, crosshair } = state.colors;
-  const lineColor = 'rgba(74, 222, 128, 1)';
+  const { grid, axis, dotFill, crosshair, line, lineRgb, ringStroke } = state.colors;
+  const lineColor = line || 'rgba(74, 222, 128, 1)';
   const series = state.series;
   const points = state.points;
   const { padLeft, padTop, graphW, graphH, maxUsage, stepX } = state.layout;
@@ -6226,8 +6323,8 @@ function paintUsageGraph(canvas) {
 
   // Gradient fill under smooth curve
   const gradient = ctx.createLinearGradient(0, padTop, 0, padTop + graphH);
-  gradient.addColorStop(0, 'rgba(74, 222, 128, 0.28)');
-  gradient.addColorStop(1, 'rgba(74, 222, 128, 0.0)');
+  gradient.addColorStop(0, `rgba(${lineRgb || '74, 222, 128'}, 0.28)`);
+  gradient.addColorStop(1, `rgba(${lineRgb || '74, 222, 128'}, 0.0)`);
 
   ctx.beginPath();
   ctx.moveTo(points[0].x, padTop + graphH);
@@ -6277,15 +6374,15 @@ function paintUsageGraph(canvas) {
     if (isActive) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, 8, 0, 2 * Math.PI);
-      ctx.fillStyle = 'rgba(74, 222, 128, 0.22)';
+      ctx.fillStyle = `rgba(${lineRgb || '74, 222, 128'}, 0.22)`;
       ctx.fill();
 
       ctx.beginPath();
       ctx.arc(p.x, p.y, 4, 0, 2 * Math.PI);
-      ctx.fillStyle = '#4ade80';
+      ctx.fillStyle = lineColor;
       ctx.fill();
       ctx.lineWidth = 1.8;
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = ringStroke || '#ffffff';
       ctx.stroke();
     } else if (points.length <= 24 || i === 0 || i === points.length - 1 || series[i].value > 0) {
       ctx.beginPath();
@@ -6301,7 +6398,7 @@ function paintUsageGraph(canvas) {
     const isCandidate = i === 0 || isLast || (i % labelStride === 0 && (lastX - p.x) >= minLabelGap);
     if (isCandidate && (isLast || (p.x - lastLabelX) >= minLabelGap)) {
       ctx.textAlign = isLast ? 'right' : 'center';
-      ctx.fillStyle = isActive ? '#4ade80' : axis;
+      ctx.fillStyle = isActive ? lineColor : axis;
       ctx.font = isActive ? '600 10px Inter, sans-serif' : '10px Inter, sans-serif';
       ctx.fillText(series[i].axisLabel, p.x, padTop + graphH + 7);
       lastLabelX = p.x;
@@ -7145,11 +7242,12 @@ function drawTitlebarPingGraph() {
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, cssW, cssH);
 
-  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-  const gridColor = isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.06)';
-  const goodColor = isLight ? '#16a34a' : '#22c55e';
-  const warnColor = isLight ? '#ca8a04' : '#facc15';
-  const badColor = isLight ? '#dc2626' : '#f87171';
+  const pal = getThemePaletteColors();
+  const isLight = pal.isLight;
+  const gridColor = pal.grid;
+  const goodColor = pal.good;
+  const warnColor = pal.warn;
+  const badColor = pal.bad;
 
   // Subtle Discord-style horizontal reference gridlines
   ctx.strokeStyle = gridColor;
@@ -7196,10 +7294,10 @@ function drawTitlebarPingGraph() {
 
   const pts = connTelemetryHistory.map((_, i) => getPt(i));
 
-  // Draw crimson drop columns wherever connection dropped / timed out
+  // Draw error drop columns wherever connection dropped / timed out
   for (let i = 0; i < pts.length; i++) {
     if (!pts[i].ok) {
-      ctx.fillStyle = isLight ? 'rgba(220, 38, 38, 0.14)' : 'rgba(248, 113, 113, 0.16)';
+      ctx.fillStyle = `rgba(${pal.badRgb}, 0.16)`;
       ctx.fillRect(pts[i].x - Math.max(2, stepX * 0.35), padTop, Math.max(4, stepX * 0.7), usableH);
 
       ctx.beginPath();
@@ -7215,8 +7313,7 @@ function drawTitlebarPingGraph() {
     if (!seg.length) return;
     const segAvg = seg.reduce((s, p) => s + p.ms, 0) / seg.length;
     const lineColor = segAvg < 250 ? goodColor : (segAvg < 500 ? warnColor : badColor);
-    const fillRgb = segAvg < 250 ? (isLight ? '22,163,74' : '34,197,94')
-      : (segAvg < 500 ? '250,204,21' : '248,113,113');
+    const fillRgb = segAvg < 250 ? pal.goodRgb : (segAvg < 500 ? pal.warnRgb : pal.badRgb);
 
     if (seg.length === 1) {
       ctx.beginPath();
@@ -7277,9 +7374,10 @@ function drawTitlebarPingGraph() {
   const tail = pts[pts.length - 1];
   if (tail && tail.ok) {
     const tailColor = tail.ms < 250 ? goodColor : (tail.ms < 500 ? warnColor : badColor);
+    const tailRgb = tail.ms < 250 ? pal.goodRgb : (tail.ms < 500 ? pal.warnRgb : pal.badRgb);
     ctx.beginPath();
     ctx.arc(tail.x, tail.y, 5.5, 0, Math.PI * 2);
-    ctx.fillStyle = tail.ms < 250 ? 'rgba(34,197,94,0.28)' : (tail.ms < 500 ? 'rgba(250,204,21,0.28)' : 'rgba(248,113,113,0.28)');
+    ctx.fillStyle = `rgba(${tailRgb}, 0.28)`;
     ctx.fill();
 
     ctx.beginPath();
@@ -7295,7 +7393,7 @@ function refreshTitlebarTelemetryView() {
   const elPing = document.getElementById('tb-stat-ping');
   const elJitter = document.getElementById('tb-stat-jitter');
   const elAvg = document.getElementById('tb-stat-avg');
-  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const pal = getThemePaletteColors();
   const showMetrics = (_lastDashState === 'connected' || _lastDashState === 'timeout') && connTelemetryHistory.length > 0;
   const { latest, avg, jitter } = showMetrics ? computeTelemetryMetrics() : { latest: null, avg: null, jitter: null };
 
@@ -7305,12 +7403,10 @@ function refreshTitlebarTelemetryView() {
       elPing.style.color = '';
     } else if (!latest.ok) {
       elPing.textContent = t('dock.dropped');
-      elPing.style.color = isLight ? '#dc2626' : '#f87171';
+      elPing.style.color = pal.bad;
     } else {
       elPing.textContent = `${latest.ms} ms`;
-      elPing.style.color = latest.ms < 250
-        ? (isLight ? '#16a34a' : '#4ade80')
-        : (latest.ms < 500 ? (isLight ? '#ca8a04' : '#facc15') : (isLight ? '#dc2626' : '#f87171'));
+      elPing.style.color = latest.ms < 250 ? pal.good : (latest.ms < 500 ? pal.warn : pal.bad);
     }
   }
   if (elJitter) {
@@ -7440,10 +7536,11 @@ function drawSpeedSparkline() {
   if (stSparkSamples.length < 2) return;
 
   const maxVal = Math.max(10, ...stSparkSamples) * 1.15;
-  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-  const strokeColor = isLight ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)';
-  const fillTop = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.24)';
-  const fillBot = isLight ? 'rgba(15, 23, 42, 0.0)' : 'rgba(255, 255, 255, 0.0)';
+  const pal = getThemePaletteColors();
+  const isLight = pal.isLight;
+  const strokeColor = `rgba(${pal.solidRgb}, ${isLight ? 0.85 : 0.92})`;
+  const fillTop = `rgba(${pal.solidRgb}, ${isLight ? 0.16 : 0.24})`;
+  const fillBot = `rgba(${pal.solidRgb}, 0.0)`;
 
   const stepX = w / Math.max(1, stSparkSamples.length - 1);
   ctx.save();

@@ -1121,36 +1121,27 @@ pub async fn connect(
     })
     .await;
 
-    // Step 1: Start the main core and auxiliary cores (quick lock)
+    // Step 1: Start the main core (and Xray stat-tracker) FIRST, before attaching TUN.
+    // Waiting for port 2080 (and 2081 for Xray) to bind BEFORE launching vxray-tun.exe
+    // eliminates the cold-connect race where Wintun grabs the default route before the
+    // local SOCKS core is listening (which previously required Proxy-first then TUN).
     {
         let mut c = core.lock().unwrap();
         c.start_core(config)?;
 
-        let current_tun_mode = settings.lock().unwrap().settings.ui.tun_enabled;
-
-        if is_xray {
-            if !c.is_tracker_running() {
-                let tracker_config = crate::core::config::generate_tracker_config(
-                    port,
-                    Some(&settings_clone),
-                    current_tun_mode,
-                );
-                c.start_tracker_core(tracker_config)?;
-            }
-        }
-
-        if current_tun_mode {
-            if start_new_tun || !c.is_tun_alive() {
-                let tun_config = generate_tun_config(port, &link, exact_ip.clone(), is_xray, strict_route, remote_dns, local_dns, Some(&settings_clone));
-                c.start_tun_core(tun_config, is_xray)?;
-            }
-        } else {
-            c.set_system_proxy("127.0.0.1", port);
+        if is_xray && !c.is_tracker_running() {
+            let tracker_config = crate::core::config::generate_tracker_config(
+                port,
+                Some(&settings_clone),
+                tun_mode,
+            );
+            c.start_tracker_core(tracker_config)?;
         }
     }
 
-    // Step 2: Wait for the main core (and tracker on port 2080 for Xray) to bind
-    for _ in 0..30 {
+    // Step 2: Wait for the main core (and tracker on port 2080 for Xray) to bind (up to 4s).
+    let mut ports_ready = false;
+    for _ in 0..100 {
         let ready = if is_xray {
             std::net::TcpStream::connect(("127.0.0.1", port + 1)).is_ok()
                 && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
@@ -1158,15 +1149,86 @@ pub async fn connect(
             std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
         };
         if ready {
+            ports_ready = true;
             break;
         }
-        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+        // Abort early if user clicked Disconnect or the core crashed on startup.
+        if !core.lock().unwrap().is_main_core_alive() {
+            return Err("Connection aborted by user".to_string());
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(40)).await;
+    }
+
+    if !ports_ready {
+        println!("Core did not bind local proxy port within 4s; continuing startup sequence.");
+    }
+
+    // Step 3: Attach TUN sidecar (only once local port 2080 is listening!) or System Proxy.
+    let mut spawned_fresh_tun = false;
+    {
+        let mut c = core.lock().unwrap();
+        if !c.is_main_core_alive() {
+            return Err("Connection aborted by user".to_string());
+        }
+        if tun_mode {
+            c.clear_system_proxy();
+            if start_new_tun || !c.is_tun_alive() {
+                let tun_config = generate_tun_config(
+                    port,
+                    &link,
+                    exact_ip.clone(),
+                    is_xray,
+                    strict_route,
+                    remote_dns.clone(),
+                    local_dns.clone(),
+                    Some(&settings_clone),
+                );
+                c.start_tun_core(tun_config, is_xray)?;
+                spawned_fresh_tun = true;
+            }
+        } else {
+            c.set_system_proxy("127.0.0.1", port);
+        }
+    }
+
+    // Step 4: Guard against transient Windows Wintun handle contention on fresh TUN start.
+    // If vxray-tun.exe exits immediately (e.g. previous adapter still releasing), retry once.
+    if spawned_fresh_tun {
+        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        let tun_died_early = {
+            let mut c = core.lock().unwrap();
+            c.is_main_core_alive() && !c.is_tun_alive()
+        };
+        if tun_died_early {
+            tokio::time::sleep(tokio::time::Duration::from_millis(350)).await;
+            {
+                let mut c = core.lock().unwrap();
+                if !c.is_main_core_alive() {
+                    return Err("Connection aborted by user".to_string());
+                }
+                let tun_config = generate_tun_config(
+                    port,
+                    &link,
+                    exact_ip.clone(),
+                    is_xray,
+                    strict_route,
+                    remote_dns,
+                    local_dns,
+                    Some(&settings_clone),
+                );
+                c.start_tun_core(tun_config, is_xray)?;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+            if !core.lock().unwrap().is_tun_alive() {
+                return Err("log.tun_start_failed:TUN adapter failed to initialize".to_string());
+            }
+        }
     }
 
     // Flush pooled keep-alive sockets so live ping / IP probes immediately hit the new server
     reset_live_client();
 
-    // Check if user clicked Disconnect during wait
+    // Final alive check (catches disconnect clicked while waiting)
     {
         let mut c = core.lock().unwrap();
         if !c.is_alive() {
@@ -1174,26 +1236,9 @@ pub async fn connect(
         }
     }
 
-    // Wait for core to initialize with smart retry (up to 1.5 seconds)
-    let mut alive = false;
-    for _ in 0..30 {
-        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-        let mut c = core.lock().unwrap();
-        if c.is_alive() {
-            alive = true;
-            break;
-        }
-    }
-
-    if !alive {
-        println!(
-            "Core failed to start within timeout, but proceeding to let auto-reconnect handle it."
-        );
-    }
-
     {
         let mut s = settings.lock().unwrap();
-        s.update_ui_state(Some(link), None); // Preserve whatever tun mode is currently set
+        s.update_ui_state(Some(link), Some(tun_mode));
     }
 
     Ok(())
@@ -2770,12 +2815,12 @@ pub async fn switch_tun_mode(
     })
     .await;
 
-    let mut c = core.lock().unwrap();
-    if needs_core_restart {
-        c.start_core(new_config)?;
-    }
-    if is_xray {
-        if !c.is_tracker_running() {
+    {
+        let mut c = core.lock().unwrap();
+        if needs_core_restart {
+            c.start_core(new_config)?;
+        }
+        if is_xray && !c.is_tracker_running() {
             let tracker_config = crate::core::config::generate_tracker_config(
                 2080,
                 Some(&settings_clone),
@@ -2785,22 +2830,67 @@ pub async fn switch_tun_mode(
         }
     }
 
+    // If core or Xray tracker restarted, wait for port 2080 (+ 2081) to bind before starting TUN.
+    if needs_core_restart || is_xray {
+        for _ in 0..60 {
+            let ready = if is_xray {
+                std::net::TcpStream::connect(("127.0.0.1", 2081)).is_ok()
+                    && std::net::TcpStream::connect(("127.0.0.1", 2080)).is_ok()
+            } else {
+                std::net::TcpStream::connect(("127.0.0.1", 2080)).is_ok()
+            };
+            if ready {
+                break;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(40)).await;
+        }
+    }
+
+    {
+        let mut c = core.lock().unwrap();
+        if tunMode {
+            c.clear_system_proxy();
+            let tun_config = crate::core::config::generate_tun_config(
+                2080,
+                &link,
+                exact_ip.clone(),
+                is_xray,
+                strict_route,
+                remote_dns.clone(),
+                local_dns.clone(),
+                Some(&settings_clone),
+            );
+            c.start_tun_core(tun_config, is_xray)
+                .map_err(|e| e.to_string())?;
+        } else {
+            c.set_system_proxy("127.0.0.1", 2080);
+        }
+    }
+
     if tunMode {
-        c.clear_system_proxy();
-        let tun_config = crate::core::config::generate_tun_config(
-            2080,
-            &link,
-            exact_ip,
-            is_xray,
-            strict_route,
-            remote_dns,
-            local_dns,
-            Some(&settings_clone),
-        );
-        c.start_tun_core(tun_config, is_xray)
-            .map_err(|e| e.to_string())?;
-    } else {
-        c.set_system_proxy("127.0.0.1", 2080);
+        tokio::time::sleep(tokio::time::Duration::from_millis(220)).await;
+        let tun_died_early = {
+            let mut c = core.lock().unwrap();
+            c.is_main_core_alive() && !c.is_tun_alive()
+        };
+        if tun_died_early {
+            tokio::time::sleep(tokio::time::Duration::from_millis(350)).await;
+            let mut c = core.lock().unwrap();
+            if c.is_main_core_alive() {
+                let tun_config = crate::core::config::generate_tun_config(
+                    2080,
+                    &link,
+                    exact_ip,
+                    is_xray,
+                    strict_route,
+                    remote_dns,
+                    local_dns,
+                    Some(&settings_clone),
+                );
+                c.start_tun_core(tun_config, is_xray)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
     }
     reset_live_client();
     Ok(())
@@ -3218,11 +3308,16 @@ pub fn set_language(
 #[tauri::command]
 pub fn set_theme(
     theme: String,
+    app: tauri::AppHandle,
     settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
 ) -> Result<(), String> {
-    let mut s = settings.lock().unwrap();
-    s.settings.ui.theme = theme;
-    let _ = s.save();
+    let normalized = crate::core::theme_icons::normalize_theme_id(&theme).to_string();
+    {
+        let mut s = settings.lock().unwrap();
+        s.settings.ui.theme = normalized.clone();
+        let _ = s.save();
+    }
+    crate::core::theme_icons::apply_theme_icon(&app, &normalized);
     Ok(())
 }
 
@@ -3233,7 +3328,7 @@ pub fn set_server_layout(
 ) -> Result<(), String> {
     let normalized = match layout.as_str() {
         "comfortable" | "compact" | "list" | "grid" => layout,
-        _ => "compact".to_string(),
+        _ => "comfortable".to_string(),
     };
     let mut s = settings.lock().unwrap();
     s.settings.ui.server_layout = normalized;

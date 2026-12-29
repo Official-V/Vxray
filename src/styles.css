@@ -5266,7 +5266,7 @@ html[data-theme="light"] .tb-ip-copy.copied {
   color: #4ade80;
 }
 
-/* ===== Subscriptions Management Dashboard ===== */
+/* ===== Subscriptions Management Dashboard (Sculptural Precision Plates) ===== */
 .subscriptions-container {
   display: flex;
   flex-direction: column;
@@ -5274,47 +5274,89 @@ html[data-theme="light"] .tb-ip-copy.copied {
 }
 
 .sub-manage-card {
-  background: var(--ov-003);
-  border: 1px solid var(--ov-007);
-  border-radius: 14px;
+  position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(280px 140px at 0% 0%, var(--ov-005), transparent 72%),
+    linear-gradient(180deg, var(--ov-004) 0%, var(--ov-002) 100%);
+  border: 1px solid var(--ov-009, var(--ov-01));
+  border-radius: 16px;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  gap: 13px;
+  transition: border-color 0.22s ease, box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), background 0.22s ease;
+  box-shadow:
+    0 10px 28px -12px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 var(--ov-007);
+}
+
+/* Specular top light-catch hairline */
+.sub-manage-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14%;
+  right: 14%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--ov-018), transparent);
+  pointer-events: none;
+  opacity: 0.75;
+  transition: opacity 0.22s ease, left 0.28s ease, right 0.28s ease;
 }
 
 .sub-manage-card:hover {
-  background: var(--ov-005);
-  border-color: var(--ov-014);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  border-color: var(--ov-016);
+  box-shadow:
+    0 16px 36px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 var(--ov-012);
+}
+
+.sub-manage-card:hover::before {
+  opacity: 1;
+  left: 8%;
+  right: 8%;
+}
+
+html[data-theme="light"] .sub-manage-card {
+  background:
+    radial-gradient(280px 140px at 0% 0%, rgba(15, 23, 42, 0.03), transparent 72%),
+    linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme="light"] .sub-manage-card:hover {
+  border-color: rgba(15, 23, 42, 0.18);
+  box-shadow: 0 12px 30px -12px rgba(15, 23, 42, 0.2);
 }
 
 .sub-card-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 12px;
+  gap: 14px;
 }
 
 .sub-card-title-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   flex: 1;
 }
 
 .sub-card-title {
-  font-size: 16px;
+  font-size: 16.5px;
   font-weight: 700;
   color: var(--solid);
   margin: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  letter-spacing: -0.2px;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
 }
 
 .sub-badges {
@@ -5325,127 +5367,324 @@ html[data-theme="light"] .tb-ip-copy.copied {
 }
 
 .sub-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 10.5px;
   font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 6px;
-  letter-spacing: 0.2px;
-  background: var(--ov-006);
+  padding: 3px 9px;
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+  background: var(--ov-005);
+  border: 1px solid var(--ov-008);
   color: var(--text-secondary);
 }
 
+.sub-badge-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-faint);
+}
+
 .sub-badge.servers-badge {
-  background: var(--ov-007);
+  background: var(--ov-006);
   color: var(--text-strong);
-  border: 1px solid var(--ov-01);
+  border-color: var(--ov-012);
+}
+
+.sub-badge.servers-badge .sub-badge-dot {
+  background: var(--solid);
+  box-shadow: 0 0 6px var(--ov-045);
 }
 
 .sub-badge.update-badge {
-  background: rgba(74, 222, 128, 0.12);
+  background: rgba(74, 222, 128, 0.09);
+  border-color: rgba(74, 222, 128, 0.22);
   color: #4ade80;
 }
 
+.sub-badge.update-badge .sub-badge-dot {
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.7);
+}
+
+html[data-theme="light"] .sub-badge.update-badge {
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.09);
+  border-color: rgba(22, 163, 74, 0.22);
+}
+
 .sub-badge.off-badge {
-  background: var(--ov-005);
+  background: var(--ov-004);
+  border-color: var(--ov-007);
   color: var(--text-faint);
 }
 
 .sub-badge.pin-badge {
-  background: rgba(245, 158, 11, 0.15);
+  background: rgba(245, 158, 11, 0.11);
+  border-color: rgba(245, 158, 11, 0.26);
   color: #f59e0b;
 }
 
+/* Segmented Action Dock */
 .sub-card-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--ov-003);
+  border: 1px solid var(--ov-008);
   flex-shrink: 0;
 }
 
 .sub-act-btn {
-  background: var(--ov-004);
-  border: 1px solid var(--ov-008);
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--text-faint);
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 28px;
   border-radius: 8px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.2s ease;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
 .sub-act-btn:hover {
-  background: var(--ov-012);
+  background: var(--ov-010);
   color: var(--solid);
-  border-color: var(--ov-02);
-  transform: translateY(-1px);
+  border-color: var(--ov-012);
 }
 
 .sub-act-btn.btn-delete:hover {
-  background: rgba(248, 113, 113, 0.15);
+  background: rgba(248, 113, 113, 0.14);
   color: #f87171;
-  border-color: rgba(248, 113, 113, 0.3);
+  border-color: rgba(248, 113, 113, 0.28);
 }
 
 .sub-act-btn.active {
-  background: var(--ov-015);
-  color: var(--solid);
-  border-color: var(--ov-03);
+  background: var(--solid);
+  color: var(--solid-inv);
+  border-color: var(--solid);
 }
 
+.sub-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Two-column Precision Telemetry Tiles (Data Usage + Time Left) */
+.sub-telemetry-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.sub-telemetry-grid.two-col {
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+}
+
+.sub-telemetry-grid.one-col {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 560px) {
+  .sub-telemetry-grid.two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sub-telemetry-tile {
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: var(--ov-003);
+  border: 1px solid var(--ov-007);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.sub-manage-card:hover .sub-telemetry-tile {
+  border-color: var(--ov-010);
+  background: var(--ov-004);
+}
+
+.sub-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sub-tile-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.sub-tile-right {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sub-tile-figure-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sub-tile-primary {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sub-tile-primary.warning { color: var(--warning); }
+.sub-tile-primary.critical { color: var(--error); }
+
+html[data-theme="light"] .sub-tile-primary.warning { color: #a16207; }
+html[data-theme="light"] .sub-tile-primary.critical { color: #b91c1c; }
+
+.sub-tile-denom {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.sub-tile-pct {
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+  flex-shrink: 0;
+}
+
+.sub-tile-pct.success { color: #4ade80; }
+.sub-tile-pct.warning { color: var(--warning); }
+.sub-tile-pct.critical { color: var(--error); }
+.sub-tile-pct.time-healthy { color: var(--text-strong); }
+
+html[data-theme="light"] .sub-tile-pct.success { color: #16a34a; }
+html[data-theme="light"] .sub-tile-pct.warning { color: #a16207; }
+html[data-theme="light"] .sub-tile-pct.critical { color: #dc2626; }
+
+/* Slim Recessed URL Pill */
 .sub-url-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--ov-005);
-  border: 1px solid var(--ov-008);
+  height: 31px;
+  padding: 0 5px 0 10px;
+  border-radius: 9px;
+  background: var(--ov-003);
+  border: 1px solid var(--ov-007);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
 
 .sub-url-row:hover {
-  background: var(--ov-019);
-  border-color: var(--ov-032);
+  background: var(--ov-006);
+  border-color: var(--ov-015);
+}
+
+.sub-url-icon {
+  color: var(--text-faint);
+  flex-shrink: 0;
+  opacity: 0.75;
 }
 
 .sub-url-text {
-  font-family: 'Consolas', monospace;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 11px;
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
+  direction: ltr;
+  text-align: left;
+}
+
+.sub-url-row:hover .sub-url-text {
+  color: var(--text-muted);
 }
 
 .sub-copy-hint {
   font-size: 10px;
   font-weight: 600;
-  text-transform: uppercase;
-  color: var(--ov-04);
-  letter-spacing: 0.5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--ov-005);
+  border: 1px solid var(--ov-008);
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
-/* Announcement strip: these nodes were rendered from app.js with no matching
-   rules, so they fell back to unstyled inheritance and only looked right by
-   accident in the dark theme. */
+.sub-url-row:hover .sub-copy-hint {
+  background: var(--ov-012);
+  border-color: var(--ov-018);
+  color: var(--text-strong);
+}
+
+.sub-copy-hint.copied {
+  background: rgba(74, 222, 128, 0.15) !important;
+  border-color: rgba(74, 222, 128, 0.35) !important;
+  color: #4ade80 !important;
+}
+
+html[data-theme="light"] .sub-copy-hint.copied {
+  color: #15803d !important;
+}
+
+/* Refined Accent-Edged Announcement Ribbon */
 .sub-announcement-strip {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: var(--ov-005);
-  border: 1px solid var(--ov-008);
-  font-size: 11px;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.075), rgba(250, 204, 21, 0.025));
+  border: 1px solid rgba(250, 204, 21, 0.16);
+  border-left: 2.5px solid var(--announcement-accent, #facc15);
+  font-size: 11.5px;
   line-height: 1.45;
   color: var(--text-strong);
   overflow: hidden;
+}
+
+html[data-theme="light"] .sub-announcement-strip {
+  background: linear-gradient(90deg, rgba(217, 119, 6, 0.08), rgba(217, 119, 6, 0.02));
+  border-color: rgba(217, 119, 6, 0.22);
+  border-left: 2.5px solid var(--announcement-accent, #d97706);
+}
+
+.sub-announcement-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-strong);
 }
 
 .announcement-badge-pill {
@@ -5453,15 +5692,14 @@ html[data-theme="light"] .tb-ip-copy.copied {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  padding: 2px 7px;
-  border-radius: 20px;
+  padding: 2px 8px;
+  border-radius: 999px;
   background: var(--announcement-inset, rgba(250, 204, 21, 0.12));
-  border: 1px solid var(--announcement-accent, rgba(250, 204, 21, 0.32));
+  border: 1px solid rgba(250, 204, 21, 0.28);
   color: var(--announcement-accent, #facc15);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.01em;
 }
 
 .announcement-live-dot {
@@ -5470,8 +5708,8 @@ html[data-theme="light"] .tb-ip-copy.copied {
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--announcement-accent, #facc15);
-  box-shadow: 0 0 6px var(--announcement-glow, rgba(250, 204, 21, 0.7));
-  animation: announcementPulse 2s ease-in-out infinite;
+  box-shadow: 0 0 8px var(--announcement-glow, rgba(250, 204, 21, 0.75));
+  animation: announcementPulse 2.2s ease-in-out infinite;
 }
 
 @keyframes announcementPulse {
@@ -5479,7 +5717,7 @@ html[data-theme="light"] .tb-ip-copy.copied {
   50% { opacity: 0.35; }
 }
 
-/* Quota Progress Bar */
+/* Precision Glowing Quota Progress Bars */
 .sub-quota-box {
   display: flex;
   flex-direction: column;
@@ -5504,28 +5742,62 @@ html[data-theme="light"] .tb-ip-copy.copied {
 }
 
 .sub-quota-bar-wrapper {
-  height: 6px;
-  border-radius: 3px;
+  height: 5px;
+  border-radius: 999px;
   background: var(--ov-008);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
   overflow: hidden;
+}
+
+html[data-theme="light"] .sub-quota-bar-wrapper {
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.12);
 }
 
 .sub-quota-bar-fill {
   height: 100%;
-  border-radius: 3px;
-  transition: width 0.4s ease;
+  border-radius: 999px;
+  transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .sub-quota-bar-fill.success {
-  background: linear-gradient(90deg, #4ade80, #22c55e);
+  background: linear-gradient(90deg, #22c55e, #4ade80);
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.42);
 }
 
 .sub-quota-bar-fill.warning {
-  background: linear-gradient(90deg, #facc15, #eab308);
+  background: linear-gradient(90deg, #eab308, #facc15);
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.42);
 }
 
 .sub-quota-bar-fill.critical {
-  background: linear-gradient(90deg, #f87171, #ef4444);
+  background: linear-gradient(90deg, #ef4444, #f87171);
+  box-shadow: 0 0 10px rgba(248, 113, 113, 0.45);
+}
+
+/* RTL mirroring for Subscription plates */
+html[data-rtl="true"] .sub-card-header,
+html[data-rtl="true"] .sub-badges,
+html[data-rtl="true"] .sub-tile-top,
+html[data-rtl="true"] .sub-tile-figure-row,
+html[data-rtl="true"] .sub-announcement-strip {
+  flex-direction: row-reverse;
+}
+
+html[data-rtl="true"] .sub-card-title-group {
+  align-items: flex-end;
+  text-align: right;
+}
+
+html[data-rtl="true"] .sub-announcement-strip {
+  border-left: 1px solid rgba(250, 204, 21, 0.16);
+  border-right: 2.5px solid var(--announcement-accent, #facc15);
+  background: linear-gradient(270deg, rgba(250, 204, 21, 0.075), rgba(250, 204, 21, 0.025));
+}
+
+html[data-rtl="true"][data-theme="light"] .sub-announcement-strip {
+  border-left: 1px solid rgba(217, 119, 6, 0.22);
+  border-right: 2.5px solid var(--announcement-accent, #d97706);
+  background: linear-gradient(270deg, rgba(217, 119, 6, 0.08), rgba(217, 119, 6, 0.02));
 }
 
 /* Embedded Analytics Drawer in Subscriptions Tab */

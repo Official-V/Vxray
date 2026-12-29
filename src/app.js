@@ -3333,52 +3333,78 @@ async function refreshSubscriptions() {
       card.className = 'sub-manage-card';
       card.dataset.url = url;
 
-      // Quota calculation
+      // Split telemetry tiles (Data Usage + Time Left)
       let quotaHtml = '';
       let remainingQuotaText = '-';
-      const renderTimeBarHtml = (expireTs) => {
-        const expInfo = computeExpireInfo(expireTs);
-        return `
-          <div class="sub-time-bar-row" title="${escapeHtml(expInfo.fullTitle)}">
-            <span class="sub-time-bar-label ${expInfo.statusClass}">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-              ${escapeHtml(expInfo.compactText)}
-            </span>
-            <div class="sub-quota-bar-wrapper" style="flex:1; margin-top:0;">
-              <div class="sub-quota-bar-fill ${expInfo.statusClass}" style="width: ${expInfo.pct}%;"></div>
-            </div>
-          </div>
-        `;
-      };
+      const hasTotal = !!(sub.total && sub.total > 0);
+      const hasExpire = !!sub.expire;
 
-      if (sub.total && sub.total > 0) {
+      let dataTileHtml = '';
+      if (hasTotal) {
         const used = (sub.upload || 0) + (sub.download || 0);
         const rem = Math.max(0, sub.total - used);
         remainingQuotaText = formatBytes(rem);
         const pct = Math.min(100, Math.max(0, Math.round((used / sub.total) * 100)));
         const barClass = pct >= 90 ? 'critical' : (pct >= 70 ? 'warning' : 'success');
 
-        quotaHtml = `
-          <div class="sub-quota-box">
-            <div class="sub-quota-header">
-              <span class="sub-quota-used">${formatBytes(used)} / ${formatBytes(sub.total)} (${pct}%)</span>
-              <span class="sub-quota-expire">${formatBytes(rem)} ${t('stats.traffic_left')}</span>
+        dataTileHtml = `
+          <div class="sub-telemetry-tile sub-tile-data ${barClass}">
+            <div class="sub-tile-top">
+              <span class="sub-tile-eyebrow">${t('subs.telemetry.data')}</span>
+              <span class="sub-tile-right">${formatBytes(rem)} ${t('stats.traffic_left')}</span>
+            </div>
+            <div class="sub-tile-figure-row">
+              <span class="sub-tile-primary">${formatBytes(used)} <span class="sub-tile-denom">/ ${formatBytes(sub.total)}</span></span>
+              <span class="sub-tile-pct ${barClass}">${pct}%</span>
             </div>
             <div class="sub-quota-bar-wrapper">
               <div class="sub-quota-bar-fill ${barClass}" style="width: ${pct}%;"></div>
             </div>
-            ${sub.expire ? renderTimeBarHtml(sub.expire) : ''}
           </div>
         `;
-      } else if (sub.expire) {
-        quotaHtml = `
-          <div class="sub-quota-box">
-            <div class="sub-quota-header">
-              <span class="sub-quota-used">${t('subs.quota.unlimited')}</span>
+      } else if (hasExpire) {
+        dataTileHtml = `
+          <div class="sub-telemetry-tile sub-tile-data unlimited">
+            <div class="sub-tile-top">
+              <span class="sub-tile-eyebrow">${t('subs.telemetry.data')}</span>
+              <span class="sub-tile-right">∞</span>
             </div>
-            ${renderTimeBarHtml(sub.expire)}
+            <div class="sub-tile-figure-row">
+              <span class="sub-tile-primary">${t('subs.quota.unlimited')}</span>
+            </div>
+            <div class="sub-quota-bar-wrapper">
+              <div class="sub-quota-bar-fill success" style="width: 100%; opacity: 0.35;"></div>
+            </div>
           </div>
         `;
+      }
+
+      let timeTileHtml = '';
+      if (hasExpire) {
+        const expInfo = computeExpireInfo(sub.expire);
+        timeTileHtml = `
+          <div class="sub-telemetry-tile sub-tile-time ${expInfo.statusClass}" title="${escapeHtml(expInfo.fullTitle)}">
+            <div class="sub-tile-top">
+              <span class="sub-tile-eyebrow">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                ${t('subs.telemetry.time')}
+              </span>
+              <span class="sub-tile-right">${escapeHtml(expInfo.dateStr)}</span>
+            </div>
+            <div class="sub-tile-figure-row">
+              <span class="sub-tile-primary ${expInfo.statusClass}">${escapeHtml(expInfo.compactText)}</span>
+              <span class="sub-tile-pct ${expInfo.statusClass}">${expInfo.pct}%</span>
+            </div>
+            <div class="sub-quota-bar-wrapper">
+              <div class="sub-quota-bar-fill ${expInfo.statusClass}" style="width: ${expInfo.pct}%;"></div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (dataTileHtml || timeTileHtml) {
+        const gridClass = (dataTileHtml && timeTileHtml) ? 'sub-telemetry-grid two-col' : 'sub-telemetry-grid one-col';
+        quotaHtml = `<div class="${gridClass}">${dataTileHtml}${timeTileHtml}</div>`;
       }
 
       // Latency calculation
@@ -3392,8 +3418,8 @@ async function refreshSubscriptions() {
           <div class="sub-card-title-group">
             <h3 class="sub-card-title" title="${escapeHtml(sub.name || url)}">${escapeHtml(sub.name || url)}</h3>
             <div class="sub-badges">
-              <span class="sub-badge servers-badge">${t('common.servers_n', null, {count: sub.servers_count || 0, n: sub.servers_count || 0})}</span>
-              ${sub.auto_update ? `<span class="sub-badge update-badge">${t('subs.badge.auto_interval', null, {n: sub.update_interval || 24})}</span>` : `<span class="sub-badge off-badge">${t('subs.badge.manual')}</span>`}
+              <span class="sub-badge servers-badge"><span class="sub-badge-dot"></span>${t('common.servers_n', null, {count: sub.servers_count || 0, n: sub.servers_count || 0})}</span>
+              ${sub.auto_update ? `<span class="sub-badge update-badge"><span class="sub-badge-dot"></span>${t('subs.badge.auto_interval', null, {n: sub.update_interval || 24})}</span>` : `<span class="sub-badge off-badge"><span class="sub-badge-dot"></span>${t('subs.badge.manual')}</span>`}
               ${sub.pinned ? `<span class="sub-badge pin-badge">${t('subs.badge.pinned')}</span>` : ''}
             </div>
           </div>
@@ -3414,23 +3440,23 @@ async function refreshSubscriptions() {
         </div>
 
         <div class="sub-card-body">
-          <div class="sub-url-row" onclick="copyToClipboard('${url}')" title="${t('subs.tooltip.copy_url')}">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
-            <span class="sub-url-text">${url}</span>
+          ${quotaHtml}
+          <div class="sub-url-row" onclick="copySubUrlRow(this)" title="${t('subs.tooltip.copy_url')}">
+            <svg class="sub-url-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+            <span class="sub-url-text">${escapeHtml(url)}</span>
             <span class="sub-copy-hint">${t('subs.copy_hint')}</span>
           </div>
-          ${quotaHtml}
           ${sub.announcement ? `
             <div class="sub-announcement-strip">
               <span class="announcement-badge-pill">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
                   <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
                   <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
                 </svg>
                 <span class="announcement-badge-label">${t('subs.badge.announcement')}</span>
               </span>
-              <span style="flex: 1; color: var(--text-strong);">${escapeHtml(sub.announcement)}</span>
+              <span class="sub-announcement-text" dir="auto">${escapeHtml(sub.announcement)}</span>
               <span class="announcement-live-dot"></span>
             </div>
           ` : ''}
@@ -3470,6 +3496,23 @@ async function refreshSubscriptions() {
     });
   } catch (e) {
     console.error("Failed to load subs:", e);
+  }
+}
+
+function copySubUrlRow(rowEl) {
+  const card = rowEl && rowEl.closest('.sub-manage-card');
+  const url = card ? card.dataset.url : '';
+  if (!url) return;
+  copyToClipboard(url);
+  const hint = rowEl.querySelector('.sub-copy-hint');
+  if (hint) {
+    if (rowEl._copyTimer) clearTimeout(rowEl._copyTimer);
+    hint.textContent = t('dock.copied_ip');
+    hint.classList.add('copied');
+    rowEl._copyTimer = setTimeout(() => {
+      hint.textContent = t('subs.copy_hint');
+      hint.classList.remove('copied');
+    }, 1300);
   }
 }
 

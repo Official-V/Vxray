@@ -35,7 +35,7 @@
       if (savedLayout === 'comfortable' || savedLayout === 'compact' || savedLayout === 'list' || savedLayout === 'grid') {
         document.documentElement.setAttribute('data-server-layout', savedLayout);
       } else {
-        document.documentElement.setAttribute('data-server-layout', 'compact');
+        document.documentElement.setAttribute('data-server-layout', 'comfortable');
       }
     } catch (_) {}
   </script>
@@ -528,7 +528,7 @@
       <h3 class="settings-group-title" data-i18n="settings.group.server_layout">Server List Layout</h3>
       <div class="layout-picker-subtitle" data-i18n="settings.server_layout.desc">Choose the plate size and density for server rows</div>
       <div class="server-layout-grid" id="server-layout-grid" role="radiogroup" aria-label="Server List Layout">
-        <button type="button" class="layout-option-card" data-layout="comfortable" onclick="selectServerLayout('comfortable')" role="radio" aria-checked="false">
+        <button type="button" class="layout-option-card active" data-layout="comfortable" onclick="selectServerLayout('comfortable')" role="radio" aria-checked="true">
           <div class="layout-preview lp-comfortable" aria-hidden="true">
             <span class="lp-row"><i></i><b></b><em></em></span>
             <span class="lp-row is-hi"><i></i><b></b><em></em></span>
@@ -543,7 +543,7 @@
           </span>
         </button>
 
-        <button type="button" class="layout-option-card active" data-layout="compact" onclick="selectServerLayout('compact')" role="radio" aria-checked="true">
+        <button type="button" class="layout-option-card" data-layout="compact" onclick="selectServerLayout('compact')" role="radio" aria-checked="false">
           <div class="layout-preview lp-compact" aria-hidden="true">
             <span class="lp-row"><i></i><b></b><em></em></span>
             <span class="lp-row is-hi"><i></i><b></b><em></em></span>

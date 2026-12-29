@@ -42,7 +42,7 @@ function applyTheme(theme) {
 const VALID_SERVER_LAYOUTS = new Set(['comfortable', 'compact', 'list', 'grid']);
 
 function applyServerLayout(layout) {
-  const mode = VALID_SERVER_LAYOUTS.has(layout) ? layout : 'compact';
+  const mode = VALID_SERVER_LAYOUTS.has(layout) ? layout : 'comfortable';
   document.documentElement.setAttribute('data-server-layout', mode);
   try { localStorage.setItem('vxray_server_layout', mode); } catch (_) {}
   document.querySelectorAll('#server-layout-grid .layout-option-card').forEach((card) => {
@@ -54,7 +54,7 @@ function applyServerLayout(layout) {
 
 function selectServerLayout(layout) {
   applyServerLayout(layout);
-  const mode = VALID_SERVER_LAYOUTS.has(layout) ? layout : 'compact';
+  const mode = VALID_SERVER_LAYOUTS.has(layout) ? layout : 'comfortable';
   invoke('set_server_layout', { layout: mode })
     .catch((err) => console.error('Failed to save server layout:', err));
 }

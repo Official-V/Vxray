@@ -152,7 +152,7 @@ fn default_theme() -> String {
 }
 
 fn default_server_layout() -> String {
-    "compact".to_string()
+    "comfortable".to_string()
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]

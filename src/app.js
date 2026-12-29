@@ -2809,6 +2809,9 @@ async function handleTunToggle() {
       const admin = await invoke('is_admin');
       if (!admin) {
         await invoke('toggle_tun', { enabled: true });
+        // If toggled from the system tray while minimized, bring the main window up
+        // so the elevation overlay is immediately visible instead of hidden behind tray.
+        invoke('tray_action', { action: 'show' }).catch(() => {});
 
         const overlay = document.createElement('div');
         overlay.className = 'elevation-overlay';

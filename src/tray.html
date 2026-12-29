@@ -72,6 +72,8 @@
     }
 
     html, body {
+      width: 100%;
+      height: 100%;
       background: transparent;
       overflow: hidden;
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
@@ -86,34 +88,32 @@
     }
 
     body {
-      padding: 10px;
+      padding: 8px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
     }
 
+    /* Slim, crisp native-feeling tray flyout card (220px wide) */
     .tray-card {
-      width: 268px;
-      padding: 10px 11px;
-      border-radius: 12px;
+      width: 220px;
+      padding: 9px 10px;
+      border-radius: 11px;
       background: var(--surface-3);
       border: 1px solid var(--ov-012);
       box-shadow:
-        0 12px 28px -4px rgba(0, 0, 0, 0.72),
-        0 2px 8px rgba(0, 0, 0, 0.45),
+        0 10px 24px -4px rgba(0, 0, 0, 0.72),
+        0 2px 6px rgba(0, 0, 0, 0.45),
         inset 0 1px 0 var(--ov-006);
       display: flex;
       flex-direction: column;
-      gap: 7px;
-      animation: trayPopIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+      gap: 6px;
     }
 
     html[data-theme="light"] .tray-card {
       box-shadow:
-        0 12px 28px -4px rgba(15, 23, 42, 0.2),
-        0 2px 8px rgba(15, 23, 42, 0.09);
-    }
-
-    @keyframes trayPopIn {
-      from { opacity: 0; transform: translateY(4px) scale(0.985); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
+        0 10px 24px -4px rgba(15, 23, 42, 0.2),
+        0 2px 6px rgba(15, 23, 42, 0.08);
     }
 
     .tray-head {
@@ -130,8 +130,8 @@
     }
 
     .tray-dot {
-      width: 6.5px;
-      height: 6.5px;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
       flex-shrink: 0;
       background: #64748b;
@@ -144,14 +144,14 @@
     .tray-card.connected  .tray-dot { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.8); }
 
     .tray-status-text {
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 700;
       color: var(--text-strong);
       letter-spacing: -0.01em;
     }
 
     .tray-sub {
-      font-size: 10.5px;
+      font-size: 10px;
       color: var(--text-faint);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -161,14 +161,14 @@
     .tray-box {
       background: var(--ov-003);
       border: 1px solid var(--ov-007);
-      border-radius: 9px;
+      border-radius: 8px;
     }
 
     .tray-graph-box {
-      padding: 6px 8px 5px;
+      padding: 5px 7px 4px;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 3px;
     }
 
     .tray-graph-top {
@@ -178,14 +178,14 @@
     }
 
     .tray-graph-label {
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 600;
       color: var(--text-faint);
       letter-spacing: 0.02em;
     }
 
     .tray-graph-scale {
-      font-size: 9.5px;
+      font-size: 9px;
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       font-variant-numeric: tabular-nums;
       color: var(--text-faint);
@@ -194,12 +194,12 @@
     .tray-canvas-wrap {
       position: relative;
       width: 100%;
-      height: 44px;
+      height: 38px;
     }
 
     .tray-canvas {
       width: 100%;
-      height: 44px;
+      height: 38px;
       display: block;
     }
 
@@ -209,7 +209,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 10.5px;
+      font-size: 10px;
       color: var(--text-faint);
       pointer-events: none;
     }
@@ -218,12 +218,12 @@
       display: grid;
       grid-template-columns: 1fr 1px 1fr 1px 1fr;
       align-items: center;
-      padding: 5px 4px;
+      padding: 4px 2px;
     }
 
     .tray-m-sep {
       width: 1px;
-      height: 18px;
+      height: 16px;
       background: var(--ov-008);
     }
 
@@ -235,13 +235,13 @@
     }
 
     .tray-m-lbl {
-      font-size: 9.5px;
+      font-size: 9px;
       font-weight: 600;
       color: var(--text-faint);
     }
 
     .tray-m-val {
-      font-size: 11.5px;
+      font-size: 10.5px;
       font-weight: 700;
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       font-variant-numeric: tabular-nums;
@@ -252,13 +252,13 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 5px 8px;
-      border-radius: 8px;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 7px;
       background: var(--ov-003);
       border: 1px solid var(--ov-007);
       cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease;
+      transition: background 0.14s ease, border-color 0.14s ease;
     }
 
     .tray-row:hover {
@@ -269,13 +269,13 @@
     .tray-ip-left {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       min-width: 0;
     }
 
     .tray-flag {
-      width: 16px;
-      height: 11px;
+      width: 15px;
+      height: 10px;
       border-radius: 2px;
       object-fit: cover;
       flex-shrink: 0;
@@ -283,7 +283,7 @@
     }
 
     .tray-ip {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       color: var(--text-strong);
@@ -302,11 +302,11 @@
     }
 
     .tray-copy {
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 600;
       color: var(--text-faint);
       flex-shrink: 0;
-      transition: color 0.15s ease;
+      transition: color 0.14s ease;
     }
 
     .tray-row:hover .tray-copy {
@@ -321,61 +321,53 @@
       color: #16a34a !important;
     }
 
-    /* Exact small sliding TUN toggle switch */
+    /* Crisp compact sliding TUN toggle inside tray card */
     .tray-tun-label {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
-      color: var(--text-strong);
+      color: var(--text-faint);
       letter-spacing: 0.02em;
     }
 
-    .toggle-switch {
+    .tray-tun-track {
       position: relative;
-      display: inline-block;
-      width: 50px;
-      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      width: 26px;
+      height: 14px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--line-2);
       flex-shrink: 0;
-      transform: scale(0.60);
-      transform-origin: center right;
-      margin: -5px 0 -5px -18px;
       pointer-events: none;
+      transition: background 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease;
     }
 
-    .toggle-switch input {
+    .tray-tun-track input {
+      position: absolute;
       opacity: 0;
       width: 0;
       height: 0;
     }
 
-    .toggle-slider {
+    .tray-tun-thumb {
       position: absolute;
-      inset: 0;
-      background-color: var(--surface-2);
-      border: 1.5px solid var(--line-2);
-      border-radius: 13px;
-      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-
-    .toggle-slider::before {
-      position: absolute;
-      content: "";
-      height: 16px;
-      width: 16px;
-      left: 4px;
-      bottom: 3.5px;
-      background-color: var(--solid);
+      left: 2px;
+      width: 9px;
+      height: 9px;
       border-radius: 50%;
-      transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+      background: var(--text-faint);
+      transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background 0.2s ease;
     }
 
-    .toggle-switch input:checked + .toggle-slider {
-      background-color: var(--solid);
+    .tray-tun-row.is-active .tray-tun-track {
+      background: var(--solid);
       border-color: var(--solid);
     }
 
-    .toggle-switch input:checked + .toggle-slider::before {
-      transform: translateX(24px);
-      background-color: var(--solid-inv);
+    .tray-tun-row.is-active .tray-tun-thumb {
+      transform: translateX(11px);
+      background: var(--solid-inv);
     }
 
     /* Bottom Show + Quit Actions */
@@ -387,19 +379,19 @@
     }
 
     .tray-btn {
-      height: 28px;
-      border-radius: 8px;
+      height: 26px;
+      border-radius: 7px;
       border: 1px solid var(--ov-010);
       background: var(--ov-005);
       color: var(--text-strong);
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 600;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 5px;
-      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
     }
 
     .tray-btn:hover {
@@ -426,13 +418,8 @@
     }
     html[data-rtl="true"] .tray-status-row,
     html[data-rtl="true"] .tray-graph-top,
-    html[data-rtl="true"] .tray-tun-row,
-    html[data-rtl="true"] .tray-actions {
+    html[data-rtl="true"] .tray-tun-row {
       flex-direction: row-reverse;
-    }
-    html[data-rtl="true"] .toggle-switch {
-      transform-origin: center left;
-      margin: -5px -18px -5px 0;
     }
   </style>
 </head>
@@ -452,7 +439,7 @@
         <span class="tray-graph-scale" id="tray-scale">—</span>
       </div>
       <div class="tray-canvas-wrap">
-        <canvas class="tray-canvas" id="tray-canvas" width="244" height="44"></canvas>
+        <canvas class="tray-canvas" id="tray-canvas" width="184" height="38"></canvas>
         <div class="tray-graph-empty" id="tray-empty">Waiting for live signal...</div>
       </div>
     </div>
@@ -484,19 +471,19 @@
 
     <div class="tray-row tray-tun-row" id="tray-tun-row" onclick="triggerTrayTun()">
       <span class="tray-tun-label" id="lbl-tun">TUN Mode</span>
-      <label class="toggle-switch">
-        <input type="checkbox" id="tray-tun-check">
-        <span class="toggle-slider"></span>
-      </label>
+      <span class="tray-tun-track" aria-hidden="true">
+        <input type="checkbox" id="tray-tun-check" tabindex="-1">
+        <span class="tray-tun-thumb"></span>
+      </span>
     </div>
 
     <div class="tray-actions">
       <button type="button" class="tray-btn" id="btn-show" onclick="trayAction('show')">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><polyline points="9 15 15 9"></polyline><polyline points="10 9 15 9 15 14"></polyline></svg>
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><polyline points="9 15 15 9"></polyline><polyline points="10 9 15 9 15 14"></polyline></svg>
         <span id="lbl-show">Show</span>
       </button>
       <button type="button" class="tray-btn tray-btn-quit" id="btn-quit" onclick="trayAction('quit')">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
         <span id="lbl-quit">Quit</span>
       </button>
     </div>
@@ -507,9 +494,11 @@
     const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
     const RTL_LANGS = new Set(['fa', 'ar', 'he', 'ur']);
     let currentLang = 'en';
-    let lastSnapshot = null;
     let copyTimer = null;
     let lastReportedHeight = 0;
+
+    // Never show WebView2's default browser right-click menu inside our custom tray menu
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
 
     function tr(key) {
       if (typeof I18N_STRINGS === 'undefined') return key;
@@ -521,6 +510,7 @@
     function applyLocale(lang) {
       currentLang = lang || 'en';
       document.documentElement.lang = currentLang;
+      document.documentElement.dir = 'ltr';
       document.documentElement.dataset.rtl = RTL_LANGS.has(currentLang) ? 'true' : 'false';
       document.getElementById('lbl-graph').textContent = tr('dock.connection_graph');
       document.getElementById('tray-empty').textContent = tr('dock.graph_waiting');
@@ -547,8 +537,8 @@
       if (emptyEl) emptyEl.style.display = hasSamples ? 'none' : 'flex';
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const cssW = canvas.clientWidth || 244;
-      const cssH = canvas.clientHeight || 44;
+      const cssW = canvas.clientWidth || 184;
+      const cssH = canvas.clientHeight || 38;
       if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
         canvas.width = Math.round(cssW * dpr);
         canvas.height = Math.round(cssH * dpr);
@@ -589,8 +579,8 @@
       const maxScale = Math.max(120, Math.ceil((rawMax * 1.25) / 50) * 50);
       if (scaleEl) scaleEl.textContent = `0–${maxScale} ms`;
 
-      const padTop = 5;
-      const padBot = 5;
+      const padTop = 4;
+      const padBot = 4;
       const usableH = cssH - padTop - padBot;
       const slots = 32;
       const stepX = cssW / (slots - 1);
@@ -609,9 +599,9 @@
       for (const p of pts) {
         if (!p.ok) {
           ctx.fillStyle = isLight ? 'rgba(220, 38, 38, 0.14)' : 'rgba(248, 113, 113, 0.16)';
-          ctx.fillRect(p.x - Math.max(2, stepX * 0.35), padTop, Math.max(4, stepX * 0.7), usableH);
+          ctx.fillRect(p.x - Math.max(1.8, stepX * 0.35), padTop, Math.max(3.6, stepX * 0.7), usableH);
           ctx.beginPath();
-          ctx.arc(p.x, cssH - padBot, 2.4, 0, Math.PI * 2);
+          ctx.arc(p.x, cssH - padBot, 2.2, 0, Math.PI * 2);
           ctx.fillStyle = badColor;
           ctx.fill();
         }
@@ -627,7 +617,7 @@
 
         if (seg.length === 1) {
           ctx.beginPath();
-          ctx.arc(seg[0].x, seg[0].y, 2.8, 0, Math.PI * 2);
+          ctx.arc(seg[0].x, seg[0].y, 2.5, 0, Math.PI * 2);
           ctx.fillStyle = lineColor;
           ctx.fill();
           seg = [];
@@ -662,7 +652,7 @@
         }
         ctx.lineTo(last.x, last.y);
         ctx.strokeStyle = lineColor;
-        ctx.lineWidth = 1.9;
+        ctx.lineWidth = 1.8;
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
         ctx.stroke();
@@ -679,20 +669,26 @@
       if (tail && tail.ok) {
         const tailColor = tail.ms < 250 ? goodColor : (tail.ms < 500 ? warnColor : badColor);
         ctx.beginPath();
-        ctx.arc(tail.x, tail.y, 4.8, 0, Math.PI * 2);
+        ctx.arc(tail.x, tail.y, 4.2, 0, Math.PI * 2);
         ctx.fillStyle = tail.ms < 250 ? 'rgba(34,197,94,0.28)' : (tail.ms < 500 ? 'rgba(250,204,21,0.28)' : 'rgba(248,113,113,0.28)');
         ctx.fill();
         ctx.beginPath();
-        ctx.arc(tail.x, tail.y, 2.5, 0, Math.PI * 2);
+        ctx.arc(tail.x, tail.y, 2.2, 0, Math.PI * 2);
         ctx.fillStyle = tailColor;
         ctx.fill();
       }
       ctx.restore();
     }
 
+    function setTunVisual(enabled) {
+      const row = document.getElementById('tray-tun-row');
+      const cb = document.getElementById('tray-tun-check');
+      if (row) row.classList.toggle('is-active', !!enabled);
+      if (cb) cb.checked = !!enabled;
+    }
+
     function renderSnapshot(snap) {
       if (!snap || typeof snap !== 'object') return;
-      lastSnapshot = snap;
 
       const theme = snap.theme === 'light' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', theme);
@@ -739,9 +735,7 @@
         flagEl.style.display = 'none';
       }
 
-      const tunCheck = document.getElementById('tray-tun-check');
-      if (tunCheck) tunCheck.checked = !!snap.tunEnabled;
-
+      setTunVisual(!!snap.tunEnabled);
       drawGraph(snap.history || []);
       syncHeightToContent();
     }
@@ -749,8 +743,8 @@
     function syncHeightToContent() {
       const card = document.getElementById('tray-card');
       if (!card) return;
-      const h = Math.ceil(card.getBoundingClientRect().height + 20);
-      if (h > 120 && Math.abs(h - lastReportedHeight) >= 2) {
+      const h = Math.ceil(card.getBoundingClientRect().height + 16);
+      if (h > 140 && Math.abs(h - lastReportedHeight) >= 2) {
         lastReportedHeight = h;
         invoke('tray_action', { action: 'resize:' + h }).catch(() => {});
       }
@@ -760,9 +754,14 @@
       invoke('tray_action', { action }).catch(() => {});
     }
 
+    let lastTunClickMs = 0;
     function triggerTrayTun() {
+      const now = Date.now();
+      if (now - lastTunClickMs < 250) return;
+      lastTunClickMs = now;
       const cb = document.getElementById('tray-tun-check');
-      if (cb) cb.checked = !cb.checked;
+      const next = cb ? !cb.checked : true;
+      setTunVisual(next);
       trayAction('toggle_tun');
     }
 
@@ -790,6 +789,11 @@
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') trayAction('hide');
+    });
+
+    // Native instant dismiss on blur (clicking outside, Alt+Tab, Win key)
+    window.addEventListener('blur', () => {
+      trayAction('blur_hide');
     });
 
     window.addEventListener('focus', refreshFromHost);

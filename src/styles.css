@@ -266,23 +266,12 @@ html[lang="fa"] .help-modal-body .help-rtl {
   color: var(--text-secondary);
 }
 
-.titlebar-right {
-  display: flex;
-  align-items: center;
-  height: 100%;
-  flex-shrink: 0;
-  -webkit-app-region: no-drag;
+.tb-tun-sep {
+  margin-left: 2px;
+  margin-right: 4px;
 }
 
-.tb-right-sep {
-  width: 1px;
-  height: 12px;
-  background: var(--ov-01);
-  margin: 0 4px 0 6px;
-  flex-shrink: 0;
-}
-
-/* Ultra-tiny plateless TUN toggle on the titlebar */
+/* Ultra-tiny plateless TUN toggle next to live ping (toggle on left, muted TUN text on right) */
 .tb-tun-toggle {
   display: inline-flex;
   align-items: center;
@@ -309,9 +298,13 @@ html[lang="fa"] .help-modal-body .help-rtl {
   transition: color 0.16s ease;
 }
 
-.tb-tun-toggle.is-active .tb-tun-label,
+/* Keep TUN text subtly muted (never pure bright white, even when TUN is active) */
+.tb-tun-toggle.is-active .tb-tun-label {
+  color: var(--text-faint);
+}
+
 .tb-tun-toggle:hover .tb-tun-label {
-  color: var(--text-strong);
+  color: var(--text-muted);
 }
 
 .tb-tun-track {

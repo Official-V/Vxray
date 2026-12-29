@@ -30,6 +30,21 @@ for (const name of ['sing-box', 'xray', 'geoip.dat', 'geosite.dat']) {
   const f = path.join(LINUX_BIN, name);
   if (!fs.existsSync(f)) fail(`bin-linux/${name} is missing.`);
 }
+if (fs.existsSync(BIN)) {
+  for (const name of fs.readdirSync(BIN).filter(n => n.endsWith('.srs'))) {
+    const dst = path.join(LINUX_BIN, name);
+    if (!fs.existsSync(dst)) fs.copyFileSync(path.join(BIN, name), dst);
+  }
+}
+const versionCheck = spawnSync(
+  process.execPath,
+  [path.join(ROOT, 'scripts', 'core-versions.js'), '--dir', LINUX_BIN, '--ext', ''],
+  { encoding: 'utf8' }
+);
+if (versionCheck.stdout) process.stdout.write(versionCheck.stdout);
+if (versionCheck.status !== 0) {
+  fail('bin-linux/ cores do not match scripts/core-versions.json:\n' + (versionCheck.stderr || '').trim());
+}
 
 console.log('[build:linux] Staging bin-linux/ over bin/');
 if (fs.existsSync(BIN)) {

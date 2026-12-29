@@ -13,9 +13,10 @@
 //   xray.exe      -> Xray-windows-32.zip                    (github.com/XTLS/Xray-core)
 //   wintun.dll    -> wintun-0.14.1.zip, bin/x86/wintun.dll  (wintun.net)
 //   geoip.dat, geosite.dat -> architecture-independent, copy the ones already in bin/
+//   *.srs (GeoIP/Geosite rule sets) -> architecture-independent, copied from bin/ if absent
 //
-// stat-tracker.exe and vxray-tun.exe are not staged: the app copies them from sing-box.exe at
-// runtime (see core_copy in core/manager.rs), so one 32-bit sing-box covers all three.
+// Legacy 3-process helpers (stat-tracker.exe, vxray-tun.exe) were removed: a single sing-box
+// process handles unified TUN + mixed-in, and wintun.dll is loaded from bin_dir.
 
 const fs = require('fs');
 const path = require('path');
@@ -77,6 +78,21 @@ for (const name of ['sing-box.exe', 'xray.exe', 'wintun.dll']) {
 }
 for (const name of ['geoip.dat', 'geosite.dat']) {
   if (!fs.existsSync(path.join(X86, name))) fail(`bin-x86/${name} is missing.`);
+}
+// Architecture-independent rule-set files must travel with bin/ (tauri.conf.json bundles them).
+for (const name of fs.readdirSync(BIN).filter(n => n.endsWith('.srs'))) {
+  const dst = path.join(X86, name);
+  if (!fs.existsSync(dst)) fs.copyFileSync(path.join(BIN, name), dst);
+}
+// Enforce pinned core versions from scripts/core-versions.json before the long compile.
+const versionCheck = spawnSync(
+  process.execPath,
+  [path.join(ROOT, 'scripts', 'core-versions.js'), '--dir', X86, '--ext', '.exe'],
+  { encoding: 'utf8' }
+);
+if (versionCheck.stdout) process.stdout.write(versionCheck.stdout);
+if (versionCheck.status !== 0) {
+  fail('bin-x86/ cores do not match scripts/core-versions.json:\n' + (versionCheck.stderr || '').trim());
 }
 
 // A 32-bit app needs the 32-bit MSVC link libraries, which are a separate VS component from

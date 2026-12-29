@@ -142,9 +142,18 @@ fn uninstall_install_dirs() -> Vec<PathBuf> {
     use winreg::RegKey;
 
     const UNINSTALL_KEYS: &[(isize, &str)] = &[
-        (HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-        (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-        (HKEY_CURRENT_USER, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
     ];
 
     let mut dirs = Vec::new();
@@ -373,8 +382,8 @@ pub fn pick_executable() -> Result<Option<String>, String> {
 pub fn pick_executable() -> Result<Option<String>, String> {
     use std::mem::zeroed;
     use windows_sys::Win32::UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
-        OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
     // Filters are NUL-separated pairs terminated by an empty entry.
@@ -464,7 +473,12 @@ mod tests {
         // deduplicated list whose paths all exist.
         let apps = detect_installed_apps();
         for app in &apps {
-            assert!(Path::new(&app.exe_path).is_file(), "{} -> {} does not exist", app.name, app.exe_path);
+            assert!(
+                Path::new(&app.exe_path).is_file(),
+                "{} -> {} does not exist",
+                app.name,
+                app.exe_path
+            );
         }
     }
 
@@ -504,7 +518,11 @@ mod tests {
         ));
 
         let populated = tmp_dir.join("populated.json");
-        std::fs::write(&populated, b"[{\"name\":\"Test\",\"exe_path\":\"C:\\\\t.exe\"}]").unwrap();
+        std::fs::write(
+            &populated,
+            b"[{\"name\":\"Test\",\"exe_path\":\"C:\\\\t.exe\"}]",
+        )
+        .unwrap();
         let modified = std::fs::metadata(&populated).unwrap().modified().unwrap();
         assert!(is_cache_fresh_at(
             &populated,

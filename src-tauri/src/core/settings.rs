@@ -112,6 +112,10 @@ pub struct RoutingRule {
     pub kind: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Optional destination port or port range (e.g. "443" or "8000:8100") applied
+    /// alongside the rule pattern. Pure port rules use kind == "port".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
 }
 
 impl Default for RoutingRule {
@@ -122,6 +126,7 @@ impl Default for RoutingRule {
             action: String::new(),
             kind: default_rule_kind(),
             enabled: true,
+            port: None,
         }
     }
 }
@@ -260,6 +265,62 @@ pub struct Settings {
     pub servers: std::collections::HashMap<String, ServerGroup>,
     #[serde(default)]
     pub ui: UiState,
+    // Local mixed HTTP/SOCKS listener port. Default stays 2080 so existing setups and
+    // NSIS proxy-reset checks keep working; runtime picks a free fallback if occupied.
+    #[serde(default = "default_local_port")]
+    pub local_port: u16,
+    #[serde(default = "default_clash_port")]
+    pub clash_api_port: u16,
+    /// Opt-in global override to disable TLS certificate verification. Off by default:
+    /// links must explicitly carry allowInsecure=1 / insecure=1 unless this is enabled.
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
+    /// "block" (drop IPv6 cleanly inside TUN so nothing leaks), "tunnel" (route IPv6 via proxy),
+    /// or "auto" (IPv4-preferred dual stack).
+    #[serde(default = "default_ipv6_mode")]
+    pub ipv6_mode: String,
+    /// "mixed" (system TCP + gVisor UDP) is the fast default; "system" and "gvisor" selectable.
+    #[serde(default = "default_tun_stack")]
+    pub tun_stack: String,
+    #[serde(default = "default_tun_mtu")]
+    pub tun_mtu: u16,
+    #[serde(default)]
+    pub fakeip_enabled: bool,
+    /// Reject UDP/443 (QUIC) so clients fall back to TCP where QUIC is throttled/stalled.
+    #[serde(default)]
+    pub block_quic: bool,
+    /// Bind mixed-in on 0.0.0.0 so LAN devices can use this machine's proxy.
+    #[serde(default)]
+    pub allow_lan: bool,
+    /// Automatically switch to the fastest healthy node on repeated core/proxy failure.
+    #[serde(default)]
+    pub auto_failover: bool,
+    #[serde(default = "default_fragment_length")]
+    pub fragment_length: String,
+    #[serde(default = "default_fragment_interval")]
+    pub fragment_interval: String,
+}
+
+pub fn default_local_port() -> u16 {
+    2080
+}
+pub fn default_clash_port() -> u16 {
+    9090
+}
+fn default_ipv6_mode() -> String {
+    "block".to_string()
+}
+fn default_tun_stack() -> String {
+    "mixed".to_string()
+}
+fn default_tun_mtu() -> u16 {
+    1500
+}
+fn default_fragment_length() -> String {
+    "10-20".to_string()
+}
+fn default_fragment_interval() -> String {
+    "10-20".to_string()
 }
 
 impl Default for Settings {
@@ -279,6 +340,18 @@ impl Default for Settings {
             subscriptions: vec![],
             servers: default_manual_servers(),
             ui: UiState::default(),
+            local_port: default_local_port(),
+            clash_api_port: default_clash_port(),
+            allow_insecure_tls: false,
+            ipv6_mode: default_ipv6_mode(),
+            tun_stack: default_tun_stack(),
+            tun_mtu: default_tun_mtu(),
+            fakeip_enabled: false,
+            block_quic: false,
+            allow_lan: false,
+            auto_failover: false,
+            fragment_length: default_fragment_length(),
+            fragment_interval: default_fragment_interval(),
         }
     }
 }
@@ -316,7 +389,12 @@ impl Settings {
         // image's rules is enabled does the first one stand in for the group.
         let keep: std::collections::HashSet<usize> = first_any
             .keys()
-            .map(|image| first_enabled.get(image).copied().unwrap_or(first_any[image]))
+            .map(|image| {
+                first_enabled
+                    .get(image)
+                    .copied()
+                    .unwrap_or(first_any[image])
+            })
             .collect();
 
         let before = self.routing_rules.len();
@@ -400,7 +478,9 @@ fn parse_settings_bytes(bytes: &[u8]) -> Result<Settings, String> {
     Ok(parsed)
 }
 
-fn parse_stats_bytes(bytes: &[u8]) -> Result<std::collections::HashMap<String, ServerStats>, String> {
+fn parse_stats_bytes(
+    bytes: &[u8],
+) -> Result<std::collections::HashMap<String, ServerStats>, String> {
     let trimmed = strip_bom_and_nul(bytes);
     if trimmed.is_empty() {
         return Err("empty stats file".to_string());
@@ -713,7 +793,12 @@ impl SettingsManager {
         if !has_meaningful_user_data(&self.settings) {
             return;
         }
-        let server_count: usize = self.settings.servers.values().map(|g| g.servers.len()).sum();
+        let server_count: usize = self
+            .settings
+            .servers
+            .values()
+            .map(|g| g.servers.len())
+            .sum();
         let day = epoch_day_ymd();
         let sig = format!(
             "{}:{}:{}:{}:{}",
@@ -725,7 +810,7 @@ impl SettingsManager {
         );
 
         {
-            let mut p = self.persistence.lock().unwrap();
+            let mut p = crate::core::lock_unpoisoned(&self.persistence);
             if p.last_snapshot_sig == sig {
                 return;
             }
@@ -772,7 +857,7 @@ impl SettingsManager {
     /// `STATS_FLUSH_INTERVAL`, keeping `settings.json` completely untouched during live traffic.
     pub fn mark_stats_dirty_and_maybe_save(&self) {
         let should_flush = {
-            let mut p = self.persistence.lock().unwrap();
+            let mut p = crate::core::lock_unpoisoned(&self.persistence);
             p.stats_dirty = true;
             p.last_stats_flush.elapsed() >= STATS_FLUSH_INTERVAL
         };
@@ -866,7 +951,7 @@ impl SettingsManager {
             }
             let is_pinned = self.settings.ui.pinned_subscriptions.contains(url);
             let mut stats = self.settings.stats.get(url).cloned().unwrap_or_default();
-            
+
             let mut all_pings = Vec::new();
             for server in &group.servers {
                 if let Some(link) = server.get("link").and_then(|v| v.as_str()) {
@@ -928,8 +1013,14 @@ impl SettingsManager {
         // Drop every other place the url is still referenced, otherwise pins, ordering and
         // stats keep pointing at a group that no longer exists. Same fields
         // edit_subscription migrates when a url changes.
-        self.settings.ui.pinned_subscriptions.retain(|p| p != group_key);
-        self.settings.ui.subscription_order.retain(|o| o != group_key);
+        self.settings
+            .ui
+            .pinned_subscriptions
+            .retain(|p| p != group_key);
+        self.settings
+            .ui
+            .subscription_order
+            .retain(|o| o != group_key);
         self.settings.stats.remove(group_key);
 
         let _ = self.save();
@@ -947,6 +1038,12 @@ impl SettingsManager {
     }
 }
 
+impl Default for SettingsManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -958,6 +1055,7 @@ mod tests {
             action: action.into(),
             kind: "process".into(),
             enabled,
+            port: None,
         }
     }
 
@@ -968,13 +1066,41 @@ mod tests {
             action: "direct".into(),
             kind: "domain".into(),
             enabled: true,
+            port: None,
         }
     }
 
+    #[test]
+    fn legacy_v22_settings_without_new_fields_loads_with_safe_defaults() {
+        let legacy = json!({
+            "remote_dns": "https://8.8.8.8/dns-query",
+            "local_dns": "local",
+            "tls_fragment": false,
+            "strict_route": false,
+            "core_choice": "auto",
+            "routing_rules": [{"id":"r1","pattern":"Discord.exe","action":"bypass","kind":"process","enabled":true}],
+            "ui": {"language": "fa", "tun_enabled": true}
+        });
+        let s: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(s.ui.language, "fa");
+        assert!(s.ui.tun_enabled);
+        assert_eq!(s.local_port, 2080);
+        assert_eq!(s.clash_api_port, 9090);
+        assert!(!s.allow_insecure_tls);
+        assert_eq!(s.ipv6_mode, "block");
+        assert_eq!(s.tun_stack, "mixed");
+        assert_eq!(s.tun_mtu, 1500);
+        assert!(!s.fakeip_enabled);
+        assert!(!s.block_quic);
+        assert!(!s.allow_lan);
+        assert_eq!(s.routing_rules[0].port, None);
+    }
+
     fn settings_with(rules: Vec<RoutingRule>) -> Settings {
-        let mut s = Settings::default();
-        s.routing_rules = rules;
-        s
+        Settings {
+            routing_rules: rules,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1084,7 +1210,11 @@ mod tests {
         let corrupt_files: Vec<_> = fs::read_dir(&backups_dir)
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("settings.corrupt-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.corrupt-")
+            })
             .collect();
         assert!(!corrupt_files.is_empty());
 
@@ -1143,7 +1273,10 @@ mod tests {
         assert!(mgr.settings.ui.tun_enabled);
         assert_eq!(mgr.settings.stats["vless://node"].total_used, 4096);
         assert_eq!(mgr.settings.stats["vless://node"].total_upload, 1024);
-        assert!(dir.join("stats.json").exists(), "stats must migrate into stats.json");
+        assert!(
+            dir.join("stats.json").exists(),
+            "stats must migrate into stats.json"
+        );
 
         // Saving settings.json must NOT re-embed stats in settings.json
         mgr.save().unwrap();

@@ -5523,3 +5523,44 @@ html[data-theme="light"] .dock-ip {
   margin: 0;
   color: var(--text-secondary);
 }
+
+
+/* ===== Network engine & diagnostics controls ===== */
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong);
+  background: var(--ov-006);
+  border: 1px solid var(--ov-015);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+.tool-btn:hover { background: var(--ov-012); border-color: var(--ov-03); }
+.tool-btn:disabled { opacity: 0.55; cursor: wait; }
+.net-select { min-width: 132px; padding: 6px 10px; font-size: 13px; }
+.net-port-input { width: 110px; min-width: 110px; text-align: center; font-family: monospace; }
+.net-action-row { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.diag-logs-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+.core-logs-viewer {
+  max-height: 230px;
+  min-height: 140px;
+  overflow-y: auto;
+  background: var(--ov-004);
+  border: 1px solid var(--ov-012);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+.core-logs-viewer > div { min-height: 1.2em; }

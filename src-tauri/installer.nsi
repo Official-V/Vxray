@@ -490,16 +490,7 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  ; Silently kill processes to prevent locking files
-  nsExec::Exec "taskkill /F /IM vxray-rust.exe /T"
-  nsExec::Exec "taskkill /F /IM vxray-core.exe /T"
-  nsExec::Exec "taskkill /F /IM sing-box.exe /T"
-  nsExec::Exec "taskkill /F /IM xray.exe /T"
-  ; Cores from the previous build ran under the names below. An in-place upgrade would
-  ; otherwise leave the old TUN core alive and holding the "Vxray" adapter, which the
-  ; new one then fails to claim.
-  nsExec::Exec "taskkill /F /IM vxray-tun.exe /T"
-  nsExec::Exec "taskkill /F /IM stat-tracker.exe /T"
+  ; Process termination runs once via NSIS_HOOK_PREINSTALL in hooks.nsh
   ; Clean up any orphaned Wintun/sing-tun ghost devices so the TUN adapter can bind cleanly
   nsExec::Exec 'powershell -NoProfile -NonInteractive -Command "Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { ($_.InstanceId -like \"SWD\WINTUN\*\" -or $_.FriendlyName -like \"*sing-tun*\" -or $_.FriendlyName -like \"*wintun*\") -and $_.Status -ne \"OK\" } | ForEach-Object { pnputil /remove-device $_.InstanceId } ; Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { (($_.Name -like \"Local Area Connection*\" -and ($_.InterfaceDescription -like \"*Wintun*\" -or $_.InterfaceDescription -like \"*sing-tun*\")) -or ($_.Name -eq \"Vxray\")) -and $_.Status -ne \"Up\" } | Remove-NetAdapter -Confirm:$false"'
   ; Clean up bloated duplicate firewall rules created by earlier versions and legacy scheduled task
@@ -509,35 +500,24 @@ Section Install
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (stat-tracker.exe)"'
   nsExec::Exec 'netsh advfirewall firewall delete rule name="Vxray Core (vxray-core.exe)"'
 
-  ; The force-kill above gives the app no chance to run its own teardown, so a session that was
-  ; connected goes down with ProxyEnable still pointing at a port nothing will ever answer on.
-  ; Only the value Vxray itself writes is cleared -- a proxy the user configured by hand, or one
-  ; another application installed, is not ours to remove. An in-app update already clears this
-  ; before spawning setup.exe, in which case the comparison simply does not fire.
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyServer"
-  ${If} $0 == "127.0.0.1:2080"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyServer"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyOverride"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "AutoConfigURL"
-    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyEnable" 0
-  ${EndIf}
+  ; System proxy cleanup (both default and custom local_port) is handled by hooks.nsh
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
-  ; Copy resources
+  ; Remove legacy _up_ staging directory left behind by older list-based resource layouts
+  RMDir /r "$INSTDIR\_up_"
+
+  ; Copy resources directly to their mapped target paths (bin\...)
   {{#each resources_dirs}}
     CreateDirectory "$INSTDIR\\{{this}}"
   {{/each}}
+  CreateDirectory "$INSTDIR\bin"
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
   {{/each}}
-
-  ; Populate $INSTDIR\bin directly from resources as well
-  CreateDirectory "$INSTDIR\bin"
-  CopyFiles /SILENT "$INSTDIR\_up_\bin\*.*" "$INSTDIR\bin"
 
   ; Copy external binaries
   {{#each binaries}}
@@ -670,13 +650,7 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  ; Silently kill processes to prevent locking files
-  nsExec::Exec "taskkill /F /IM vxray-rust.exe /T"
-  nsExec::Exec "taskkill /F /IM vxray-core.exe /T"
-  nsExec::Exec "taskkill /F /IM sing-box.exe /T"
-  nsExec::Exec "taskkill /F /IM xray.exe /T"
-  nsExec::Exec "taskkill /F /IM vxray-tun.exe /T"
-  nsExec::Exec "taskkill /F /IM stat-tracker.exe /T"
+  ; Process termination runs once via NSIS_HOOK_PREUNINSTALL in hooks.nsh
   ; Clean up any orphaned Wintun/sing-tun ghost devices
   nsExec::Exec 'powershell -NoProfile -NonInteractive -Command "Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { ($_.InstanceId -like \"SWD\WINTUN\*\" -or $_.FriendlyName -like \"*sing-tun*\" -or $_.FriendlyName -like \"*wintun*\") -and $_.Status -ne \"OK\" } | ForEach-Object { pnputil /remove-device $_.InstanceId } ; Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { (($_.Name -like \"Local Area Connection*\" -and ($_.InterfaceDescription -like \"*Wintun*\" -or $_.InterfaceDescription -like \"*sing-tun*\")) -or ($_.Name -eq \"Vxray\")) -and $_.Status -ne \"Up\" } | Remove-NetAdapter -Confirm:$false"'
   ; Remove firewall rules and legacy scheduled task when uninstalling cleanly
@@ -690,18 +664,7 @@ Section Uninstall
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Vxray"
   ${EndIf}
 
-  ; Uninstalling is the one path with no recovery: the force-kill above skips the app's own
-  ; teardown, so a connected session leaves ProxyEnable aimed at 127.0.0.1:2080 and the only
-  ; tool able to clear it is the one being removed. A user who uninstalls precisely because a
-  ; crash left their proxy stranded is then stranded permanently. Only Vxray's own value is
-  ; cleared, so a proxy configured by hand or by another application survives the uninstall.
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyServer"
-  ${If} $0 == "127.0.0.1:2080"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyServer"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyOverride"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "AutoConfigURL"
-    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyEnable" 0
-  ${EndIf}
+  ; Uninstall proxy reset is handled by NSIS_HOOK_PREUNINSTALL in hooks.nsh
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
@@ -714,6 +677,7 @@ Section Uninstall
     Delete "$INSTDIR\\{{this.[1]}}"
   {{/each}}
   RMDir /r "$INSTDIR\bin"
+  RMDir /r "$INSTDIR\_up_"
 
   ; Delete external binaries
   {{#each binaries}}

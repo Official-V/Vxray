@@ -290,6 +290,9 @@ html[lang="fa"] .help-modal-body .help-rtl {
 }
 
 .tb-tun-label {
+  position: relative;
+  top: 2px;
+  font-family: 'Vazirmatn', system-ui, -apple-system, sans-serif;
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -4844,6 +4847,7 @@ html[data-theme="light"] .sub-act-btn.btn-update.is-updating svg {
   align-items: center;
   gap: 7px;
   height: 24px;
+  min-width: 146px;
   padding: 0 8px 0 0;
   border-radius: 7px;
   cursor: default;
@@ -4884,8 +4888,10 @@ html[data-theme="light"] .sub-act-btn.btn-update.is-updating svg {
   color: var(--text-faint);
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  min-width: 24px;
+  justify-content: flex-start;
+  width: 50px;
+  min-width: 50px;
+  flex-shrink: 0;
   white-space: nowrap;
 }
 

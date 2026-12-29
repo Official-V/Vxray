@@ -1023,6 +1023,8 @@ fn main() {
             crate::core::update::get_system_info,
             crate::core::update::get_app_version,
             crate::core::update::open_external_url,
+            crate::core::speedtest::run_speed_test,
+            crate::core::speedtest::cancel_speed_test,
             update_tray_state,
             get_tray_state,
             tray_action])

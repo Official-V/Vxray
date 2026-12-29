@@ -7344,6 +7344,7 @@ function setSpeedTestPhase(phase) {
     phasePill.className = 'st-phase-pill' + (phase !== 'idle' ? ' phase-' + phase : '');
     const keyMap = {
       idle: 'speedtest.phase.ready',
+      selecting: 'speedtest.phase.selecting',
       ping: 'speedtest.phase.ping',
       download: 'speedtest.phase.download',
       upload: 'speedtest.phase.upload',
@@ -7450,18 +7451,20 @@ async function startSpeedTest() {
   refreshSpeedTestRouteUi();
 
   if (stActive) {
-    if (stAbortController) {
-      stAbortController.abort();
-      stAbortController = null;
-    }
+    stUiGeneration++;
+    stActive = false;
+    try { await invoke('cancel_speed_test'); } catch (_) {}
+    setGauge(0, false);
+    setSpeedTestPhase('idle');
     return;
   }
 
   stActive = true;
   stUiGeneration++;
   const myGeneration = stUiGeneration;
-  stAbortController = new AbortController();
-  const signal = stAbortController.signal;
+  let unlisten = null;
+  let activeRunId = null;
+  let lastSparkPhase = '';
 
   stSparkSamples = [];
   drawSpeedSparkline();
@@ -7471,158 +7474,95 @@ async function startSpeedTest() {
   const elJitter = document.getElementById('st-val-jitter');
   const elDl = document.getElementById('st-val-download');
   const elUl = document.getElementById('st-val-upload');
+  const elServerPill = document.getElementById('st-server-pill');
+  const elServerName = document.getElementById('st-server-name');
   if (elPing) elPing.textContent = '—';
   if (elJitter) elJitter.textContent = '—';
   if (elDl) elDl.textContent = '—';
   if (elUl) elUl.textContent = '—';
+  if (elServerPill) elServerPill.style.display = 'none';
+  if (elServerName) elServerName.textContent = '';
 
-  setSpeedTestPhase('ping');
+  const formatMbps = (v) => (v >= 100 ? v.toFixed(1) : v.toFixed(2));
+  const useVpn = !!(isRunning && connectedServerLink);
 
-  const dlUrl = 'https://speed.cloudflare.com/__down?bytes=500000000';
-  const ulUrl = 'https://speed.cloudflare.com/__up';
-  const irPingUrl = 'https://www.aparat.com/favicon.ico';
-
-  async function measureSingleRtt() {
-    if (isRunning && connectedServerLink) {
-      const rawLat = await invoke('get_live_ping', { link: connectedServerLink });
-      const n = typeof rawLat === 'number' ? rawLat : parseInt(rawLat, 10);
-      if (!isNaN(n) && n > 0) return n;
-      throw new Error('ping failed');
-    }
-    const t0 = performance.now();
-    await fetch(`${irPingUrl}?_=${Date.now()}`, { cache: 'no-store', mode: 'no-cors', signal });
-    return Math.max(1, Math.round(performance.now() - t0));
-  }
+  setSpeedTestPhase('selecting');
 
   let finishedCleanly = false;
   try {
-    // 1. Ping & Jitter (3 quick probes)
-    const rttSamples = [];
-    for (let i = 0; i < 3; i++) {
-      if (signal.aborted) throw new Error('Aborted');
-      try {
-        const ms = await measureSingleRtt();
-        rttSamples.push(ms);
-        if (elPing) elPing.textContent = String(Math.min(...rttSamples));
-      } catch (e) {
-        if (e && e.name === 'AbortError') throw e;
-      }
-      if (i < 2) await new Promise(r => setTimeout(r, 120));
+    if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+      unlisten = await window.__TAURI__.event.listen('speedtest-event', (ev) => {
+        if (myGeneration !== stUiGeneration) return;
+        const p = (ev && ev.payload) || {};
+        if (activeRunId === null && typeof p.run_id === 'number') {
+          activeRunId = p.run_id;
+        } else if (activeRunId !== null && typeof p.run_id === 'number' && p.run_id !== activeRunId) {
+          return;
+        }
+
+        if (p.server_name && elServerPill && elServerName) {
+          elServerName.textContent = p.server_name;
+          elServerPill.style.display = 'inline-flex';
+        }
+
+        if (p.phase && p.phase !== lastSparkPhase) {
+          if (p.phase === 'download' || p.phase === 'upload') {
+            stSparkSamples = [];
+            drawSpeedSparkline();
+            setGauge(0, false);
+          }
+          lastSparkPhase = p.phase;
+          if (['selecting', 'ping', 'download', 'upload', 'done'].includes(p.phase)) {
+            setSpeedTestPhase(p.phase);
+          }
+        }
+
+        if (typeof p.ping_ms === 'number' && elPing) {
+          elPing.textContent = String(p.ping_ms);
+        }
+        if (typeof p.jitter_ms === 'number' && elJitter) {
+          elJitter.textContent = String(p.jitter_ms);
+        }
+        if (typeof p.download_mbps === 'number' && elDl) {
+          elDl.textContent = formatMbps(p.download_mbps);
+        }
+        if (typeof p.upload_mbps === 'number' && elUl) {
+          elUl.textContent = formatMbps(p.upload_mbps);
+        }
+        if ((p.phase === 'download' || p.phase === 'upload') && typeof p.current_mbps === 'number') {
+          setGauge(p.current_mbps, p.current_mbps > 0.01);
+        }
+      });
     }
 
-    if (rttSamples.length > 0) {
-      const bestPing = Math.min(...rttSamples);
-      if (elPing) elPing.textContent = String(bestPing);
-      if (rttSamples.length >= 2) {
-        let diffSum = 0;
-        for (let i = 1; i < rttSamples.length; i++) {
-          diffSum += Math.abs(rttSamples[i] - rttSamples[i - 1]);
-        }
-        const jitter = Math.round(diffSum / (rttSamples.length - 1));
-        if (elJitter) elJitter.textContent = String(jitter);
-      } else if (elJitter) {
-        elJitter.textContent = '0';
+    const res = await invoke('run_speed_test', { useVpn });
+    if (myGeneration !== stUiGeneration) return;
+
+    if (res) {
+      if (res.server_name && elServerPill && elServerName) {
+        elServerName.textContent = res.server_name;
+        elServerPill.style.display = 'inline-flex';
       }
-    } else {
-      if (elPing) elPing.textContent = '—';
-      if (elJitter) elJitter.textContent = '—';
+      if (typeof res.ping_ms === 'number' && elPing) elPing.textContent = String(res.ping_ms);
+      if (typeof res.jitter_ms === 'number' && elJitter) elJitter.textContent = String(res.jitter_ms);
+      if (typeof res.download_mbps === 'number' && elDl) elDl.textContent = formatMbps(res.download_mbps);
+      if (typeof res.upload_mbps === 'number' && elUl) elUl.textContent = formatMbps(res.upload_mbps);
     }
-
-    if (signal.aborted) throw new Error('Aborted');
-
-    // 2. Download Test (8s)
-    stSparkSamples = [];
-    drawSpeedSparkline();
-    setSpeedTestPhase('download');
-    const dlStart = performance.now();
-    let receivedLength = 0;
-    let lastSampleAt = 0;
-
-    try {
-      const response = await fetch(dlUrl, { cache: 'no-store', signal });
-      const reader = response.body.getReader();
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        receivedLength += value.length;
-
-        const now = performance.now();
-        const currentMs = now - dlStart;
-        if (currentMs > 120) {
-          const speedMbps = ((receivedLength / (currentMs / 1000)) * 8) / 1000000;
-          const shouldPush = now - lastSampleAt >= 180;
-          if (shouldPush) lastSampleAt = now;
-          setGauge(speedMbps, shouldPush);
-          if (elDl) elDl.textContent = speedMbps >= 100 ? speedMbps.toFixed(1) : speedMbps.toFixed(2);
-        }
-
-        if (currentMs >= 8000) {
-          reader.cancel();
-          break;
-        }
-      }
-    } catch (e) {
-      if (e.name !== 'AbortError') throw e;
-    }
-
-    if (signal.aborted) throw new Error('Aborted');
-
-    await new Promise(r => setTimeout(r, 650));
-    if (signal.aborted) throw new Error('Aborted');
-
-    // 3. Upload Test (8s)
-    stSparkSamples = [];
-    drawSpeedSparkline();
-    setGauge(0, false);
-    setSpeedTestPhase('upload');
-
-    const ulStart = performance.now();
-    let lastUlSampleAt = 0;
-    const dummyData = new Uint8Array(200000000);
-
-    await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', ulUrl, true);
-
-      const onAbort = () => {
-        xhr.abort();
-        reject(new Error('Aborted'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-
-      xhr.upload.onprogress = (e) => {
-        const now = performance.now();
-        const currentMs = now - ulStart;
-        if (currentMs > 120) {
-          const speedMbps = ((e.loaded / (currentMs / 1000)) * 8) / 1000000;
-          const shouldPush = now - lastUlSampleAt >= 180;
-          if (shouldPush) lastUlSampleAt = now;
-          setGauge(speedMbps, shouldPush);
-          if (elUl) elUl.textContent = speedMbps >= 100 ? speedMbps.toFixed(1) : speedMbps.toFixed(2);
-        }
-        if (currentMs >= 8000) {
-          xhr.abort();
-          resolve();
-        }
-      };
-
-      xhr.onload = () => resolve();
-      xhr.onerror = () => reject(new Error('Network Error'));
-      xhr.send(dummyData);
-    });
-
-    finishedCleanly = !signal.aborted;
+    finishedCleanly = true;
   } catch (e) {
-    if (e && (e.name === 'AbortError' || e.message === 'Aborted')) {
+    const msg = (e && e.message) ? e.message : String(e);
+    if (msg === 'CANCELLED' || myGeneration !== stUiGeneration) {
       log(t('log.stopped_by_user'));
     } else {
-      log(t('log.speedtest_failed', null, { err: e }));
+      log(t('log.speedtest_failed', null, { err: msg }));
     }
   } finally {
-    stActive = false;
-    stAbortController = null;
+    if (unlisten) {
+      try { unlisten(); } catch (_) {}
+      unlisten = null;
+    }
     if (myGeneration === stUiGeneration) {
+      stActive = false;
       setGauge(0, false);
       setSpeedTestPhase(finishedCleanly ? 'done' : 'idle');
     }

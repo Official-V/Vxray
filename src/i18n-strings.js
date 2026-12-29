@@ -319,6 +319,7 @@ const I18N_STRINGS = {
   "speedtest.ping": { en: "Ping", fa: "پینگ", ru: "Пинг", zh: "延迟", tr: "Ping" },
   "speedtest.jitter": { en: "Jitter", fa: "جیتر", ru: "Джиттер", zh: "抖动", tr: "Jitter" },
   "speedtest.phase.ready": { en: "Ready", fa: "آماده", ru: "Готов", zh: "就绪", tr: "Hazır" },
+  "speedtest.phase.selecting": { en: "Finding Best Server...", fa: "انتخاب بهترین سرور...", ru: "Выбор лучшего сервера...", zh: "正在选择最优服务器…", tr: "En İyi Sunucu Seçiliyor..." },
   "speedtest.phase.ping": { en: "Measuring Ping...", fa: "سنجش پینگ...", ru: "Замер пинга...", zh: "测量延迟…", tr: "Ping ölçülüyor..." },
   "speedtest.phase.download": { en: "Testing Download...", fa: "تست دانلود...", ru: "Тест загрузки...", zh: "测试下载速度…", tr: "İndirme test ediliyor..." },
   "speedtest.phase.upload": { en: "Testing Upload...", fa: "تست آپلود...", ru: "Тест отправки...", zh: "测试上传速度…", tr: "Yükleme test ediliyor..." },

@@ -5280,7 +5280,7 @@ html[data-theme="light"] .tb-ip-copy.copied {
   background:
     radial-gradient(280px 140px at 0% 0%, var(--ov-005), transparent 72%),
     linear-gradient(180deg, var(--ov-004) 0%, var(--ov-002) 100%);
-  border: 1px solid var(--ov-009, var(--ov-01));
+  border: 1px solid var(--ov-01);
   border-radius: 16px;
   padding: 16px 18px;
   display: flex;
@@ -5455,7 +5455,7 @@ html[data-theme="light"] .sub-badge.update-badge {
 }
 
 .sub-act-btn:hover {
-  background: var(--ov-010);
+  background: var(--ov-01);
   color: var(--solid);
   border-color: var(--ov-012);
 }
@@ -5511,7 +5511,7 @@ html[data-theme="light"] .sub-badge.update-badge {
 }
 
 .sub-manage-card:hover .sub-telemetry-tile {
-  border-color: var(--ov-010);
+  border-color: var(--ov-008);
   background: var(--ov-004);
 }
 
@@ -6338,6 +6338,7 @@ html[data-rtl="true"][data-theme="light"] .sub-announcement-strip {
 }
 
 .st-route-pill,
+.st-server-pill,
 .st-phase-pill {
   display: inline-flex;
   align-items: center;
@@ -6352,6 +6353,12 @@ html[data-rtl="true"][data-theme="light"] .sub-announcement-strip {
   color: var(--text-secondary);
   white-space: nowrap;
   transition: border-color 0.22s ease, color 0.22s ease, background 0.22s ease;
+}
+
+.st-server-pill {
+  gap: 5px;
+  color: var(--text-strong);
+  border-color: var(--ov-014);
 }
 
 .st-route-dot {
@@ -6372,6 +6379,7 @@ html[data-rtl="true"][data-theme="light"] .sub-announcement-strip {
   border-color: var(--ov-022);
 }
 
+.st-phase-pill.phase-selecting,
 .st-phase-pill.phase-ping,
 .st-phase-pill.phase-download,
 .st-phase-pill.phase-upload,
@@ -6541,6 +6549,7 @@ html[data-theme="light"] .st-start-ring:hover .st-start-ring-label {
   transition: opacity 0.26s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.speedtest-container[data-phase="selecting"] .st-start-ring,
 .speedtest-container[data-phase="ping"] .st-start-ring,
 .speedtest-container[data-phase="download"] .st-start-ring,
 .speedtest-container[data-phase="upload"] .st-start-ring {
@@ -6549,6 +6558,7 @@ html[data-theme="light"] .st-start-ring:hover .st-start-ring-label {
   pointer-events: none;
 }
 
+.speedtest-container[data-phase="selecting"] .st-live-readout,
 .speedtest-container[data-phase="ping"] .st-live-readout,
 .speedtest-container[data-phase="download"] .st-live-readout,
 .speedtest-container[data-phase="upload"] .st-live-readout {
@@ -6612,6 +6622,7 @@ html[data-theme="light"] .st-speed-value {
   transition: opacity 0.2s ease, transform 0.2s ease, background 0.15s ease, border-color 0.15s ease;
 }
 
+.speedtest-container[data-phase="selecting"] .st-btn-stop,
 .speedtest-container[data-phase="ping"] .st-btn-stop,
 .speedtest-container[data-phase="download"] .st-btn-stop,
 .speedtest-container[data-phase="upload"] .st-btn-stop {
@@ -6640,7 +6651,7 @@ html[data-theme="light"] .st-speed-value {
   grid-template-columns: 1fr 1px 1fr 1px 1fr 1px 1fr;
   align-items: center;
   background: var(--ov-003);
-  border: 1px solid var(--ov-009);
+  border: 1px solid var(--ov-01);
   border-radius: 16px;
   padding: 13px 8px;
   box-shadow: inset 0 1px 0 var(--ov-005);

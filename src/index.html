@@ -640,36 +640,42 @@
       <!-- State card: filled by renderUpdateCard() from the last check result. -->
       <div class="support-card" id="support-update-card"></div>
 
-      <!-- Download Center: Start / Pause / Resume / Cancel / Retry with live speed, ETA & verification -->
+      <!-- Download Center: Start / Pause / Resume / Cancel / Retry with live speed wave, ETA & verification -->
       <div class="support-progress-wrap" id="support-progress-wrap">
         <div class="support-dl-header">
-          <div class="support-dl-title-row">
-            <span class="support-dl-dot" id="support-dl-dot"></span>
-            <span class="support-progress-label" id="support-progress-label" data-i18n="support.downloading">Downloading update...</span>
-            <span class="support-dl-route-badge" id="support-dl-route" style="display:none;"></span>
+          <div class="support-dl-title-col">
+            <div class="support-dl-title-row">
+              <span class="support-dl-dot" id="support-dl-dot"></span>
+              <span class="support-progress-label" id="support-progress-label" data-i18n="support.downloading">Downloading update...</span>
+              <span class="support-dl-route-badge" id="support-dl-route" style="display:none;"></span>
+            </div>
+            <span class="support-dl-filename" id="support-dl-filename" style="display:none;"></span>
           </div>
           <span class="support-progress-percent" id="support-progress-percent">0%</span>
+        </div>
+        <div class="support-dl-spark-wrap" id="support-dl-spark-wrap">
+          <canvas class="support-dl-spark" id="support-dl-spark" width="480" height="28"></canvas>
         </div>
         <div class="support-progress-track">
           <div class="support-progress-fill" id="support-progress-fill" style="width: 0%;"></div>
         </div>
         <div class="support-dl-meta-row">
           <div class="support-dl-stats">
-            <span class="support-progress-size" id="support-progress-size"></span>
-            <span class="support-dl-speed" id="support-dl-speed"></span>
-            <span class="support-dl-eta" id="support-dl-eta"></span>
+            <span class="support-dl-chip support-progress-size" id="support-progress-size" style="display:none;"></span>
+            <span class="support-dl-chip support-dl-speed" id="support-dl-speed" style="display:none;"></span>
+            <span class="support-dl-chip support-dl-eta" id="support-dl-eta" style="display:none;"></span>
           </div>
           <div class="support-dl-controls">
             <button type="button" class="support-dl-ctrl-btn" id="btn-dl-pause" onclick="pauseUpdateDownload()">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
               <span data-i18n="support.dl.pause">Pause</span>
             </button>
             <button type="button" class="support-dl-ctrl-btn primary" id="btn-dl-resume" onclick="resumeUpdateDownload()" style="display:none;">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
               <span id="btn-dl-resume-label" data-i18n="support.dl.resume">Resume</span>
             </button>
             <button type="button" class="support-dl-ctrl-btn danger" id="btn-dl-cancel" onclick="cancelUpdateDownload()">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
               <span data-i18n="support.dl.cancel">Cancel</span>
             </button>
           </div>

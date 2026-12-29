@@ -285,7 +285,7 @@ const I18N_STRINGS = {
   },
   "support.check_failed": { en: "Couldn't check for updates", fa: "بررسی به‌روزرسانی ناموفق بود", ru: "Не удалось проверить обновления", zh: "无法检查更新", tr: "Güncellemeler kontrol edilemedi" },
   "support.check_failed_desc": { en: "Check your connection and try again.", fa: "اینترنتت رو بررسی کن و دوباره امتحان کن.", ru: "Проверьте подключение и попробуйте снова.", zh: "请检查网络连接后重试。", tr: "Bağlantınızı kontrol edip tekrar deneyin." },
-  "support.no_installer": { en: "This release has no Windows installer yet.", fa: "این نسخه هنوز فایل نصب ویندوز نداره.", ru: "У этого релиза пока нет установщика для Windows.", zh: "此版本尚未提供 Windows 安装包。", tr: "Bu sürümde henüz bir Windows yükleyicisi yok." },
+  "support.no_installer": { en: "This release has no installer for your platform yet.", fa: "این نسخه هنوز فایل نصبی برای سیستم‌عامل شما نداره.", ru: "У этого релиза пока нет установщика для вашей платформы.", zh: "此版本尚未提供适用于您平台的安装包。", tr: "Bu sürümde platformunuz için henüz bir yükleyici yok." },
   "support.badge.update": { en: "Update", fa: "آپدیت", ru: "Обновление", zh: "更新", tr: "Güncelleme" },
 
   "support.group.links": { en: "Community & Support", fa: "انجمن و پشتیبانی", ru: "Сообщество и поддержка", zh: "社区与支持", tr: "Topluluk ve Destek" },

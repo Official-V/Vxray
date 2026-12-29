@@ -837,6 +837,10 @@ fn main() {
                 }
             });
 
+            // Clear the installer that just updated us (and any older leftovers) from %TEMP%,
+            // keeping a resumable partial download of a newer release.
+            std::thread::spawn(crate::core::update::prune_stale_installers);
+
             // Cleanup orphaned cores and proxy settings. Done here so secondary instances (which exit early) don't trigger it.
             {
                 let state = app.state::<Mutex<CoreManager>>();

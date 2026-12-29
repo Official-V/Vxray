@@ -3643,6 +3643,8 @@ let updateDownloading = false;
 let updateCheckError = null;     // only set when a check the user asked for failed
 let downloadedInstallerPath = null;
 let updateProgressUnlisten = null;
+let updateDownloadSeq = 0;       // monotonic token so a cancelled download can never clobber a newer one
+let dlSpeedHistory = [];         // rolling speed samples (bytes/sec) for the live speed wave canvas
 let updateDownloadState = {
   state: 'idle',                 // 'idle' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'error'
   downloaded: 0,
@@ -4100,6 +4102,93 @@ function renderUpdateCard() {
   card.appendChild(actions);
 }
 
+function drawDownloadSparkline() {
+  const wrap = document.getElementById('support-dl-spark-wrap');
+  const canvas = document.getElementById('support-dl-spark');
+  if (!wrap || !canvas) return;
+  const st = updateDownloadState.state;
+  const active = st === 'downloading' && dlSpeedHistory.length >= 2;
+  wrap.classList.toggle('visible', active);
+  if (!active) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssW = canvas.clientWidth || 440;
+  const cssH = canvas.clientHeight || 28;
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const strokeRgb = isLight ? '15, 23, 42' : '255, 255, 255';
+  const samples = dlSpeedHistory;
+  const peak = Math.max(64 * 1024, ...samples) * 1.15;
+  const padX = 5;
+  const padY = 4;
+  const usableW = Math.max(1, cssW - padX * 2);
+  const usableH = cssH - padY * 2;
+  const slots = 28;
+  const stepX = usableW / (slots - 1);
+  const startIdx = Math.max(0, slots - samples.length);
+
+  const pts = samples.map((val, i) => ({
+    x: padX + (startIdx + i) * stepX,
+    y: padY + usableH * (1 - Math.min(1, Math.max(0, val / peak)))
+  }));
+
+  // Soft white-glow area fill
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1], cur = pts[i];
+    ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + cur.x) * 0.5, (prev.y + cur.y) * 0.5);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last.x, last.y);
+  ctx.lineTo(last.x, cssH);
+  ctx.lineTo(pts[0].x, cssH);
+  ctx.closePath();
+
+  const grad = ctx.createLinearGradient(0, 0, 0, cssH);
+  grad.addColorStop(0, `rgba(${strokeRgb}, ${isLight ? 0.16 : 0.22})`);
+  grad.addColorStop(1, `rgba(${strokeRgb}, 0.0)`);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Crisp luminous speed stroke
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1], cur = pts[i];
+    ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + cur.x) * 0.5, (prev.y + cur.y) * 0.5);
+  }
+  ctx.lineTo(last.x, last.y);
+  ctx.strokeStyle = `rgba(${strokeRgb}, ${isLight ? 0.65 : 0.78})`;
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Live glowing leading dot
+  ctx.beginPath();
+  ctx.arc(last.x, last.y, 4, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(${strokeRgb}, 0.24)`;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(last.x, last.y, 2, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(${strokeRgb}, 0.95)`;
+  ctx.fill();
+
+  ctx.restore();
+}
+
 function renderDownloadCenter() {
   const wrap = document.getElementById('support-progress-wrap');
   const fill = document.getElementById('support-progress-fill');
@@ -4108,6 +4197,7 @@ function renderDownloadCenter() {
   const speedEl = document.getElementById('support-dl-speed');
   const etaEl = document.getElementById('support-dl-eta');
   const label = document.getElementById('support-progress-label');
+  const fileEl = document.getElementById('support-dl-filename');
   const routeBadge = document.getElementById('support-dl-route');
   const pauseBtn = document.getElementById('btn-dl-pause');
   const resumeBtn = document.getElementById('btn-dl-resume');
@@ -4121,10 +4211,11 @@ function renderDownloadCenter() {
   const st = updateDownloadState.state || 'idle';
   const pc = Math.max(0, Math.min(100, Math.round(updateDownloadState.percent || 0)));
 
-  wrap.classList.remove('visible', 'state-downloading', 'state-paused', 'state-error');
+  wrap.classList.remove('visible', 'state-downloading', 'state-verifying', 'state-paused', 'state-error');
   installRow.classList.remove('visible');
 
   if (st === 'idle' || st === 'cancelled') {
+    drawDownloadSparkline();
     return;
   }
 
@@ -4140,7 +4231,8 @@ function renderDownloadCenter() {
   }
 
   wrap.classList.add('visible');
-  if (st === 'downloading' || st === 'verifying') wrap.classList.add('state-downloading');
+  if (st === 'downloading') wrap.classList.add('state-downloading');
+  else if (st === 'verifying') wrap.classList.add('state-downloading', 'state-verifying');
   else if (st === 'paused') wrap.classList.add('state-paused');
   else if (st === 'error') wrap.classList.add('state-error');
 
@@ -4154,6 +4246,12 @@ function renderDownloadCenter() {
     else if (st === 'paused') label.textContent = t('support.dl.paused');
     else if (st === 'error') label.textContent = updateDownloadState.error || t('support.check_failed');
     label.dir = 'auto';
+  }
+
+  if (fileEl) {
+    const fname = updateDownloadState.filename || '';
+    fileEl.textContent = fname;
+    fileEl.style.display = fname ? '' : 'none';
   }
 
   if (routeBadge) {
@@ -4171,18 +4269,23 @@ function renderDownloadCenter() {
   if (sizeEl) {
     const dlBytes = updateDownloadState.downloaded || 0;
     const totalBytes = updateDownloadState.total || (lastUpdateInfo && lastUpdateInfo.download_size) || 0;
-    sizeEl.textContent = totalBytes > 0
+    const sizeText = totalBytes > 0
       ? formatBytes(dlBytes) + ' / ' + formatBytes(totalBytes)
       : (dlBytes > 0 ? formatBytes(dlBytes) : '');
+    sizeEl.textContent = sizeText;
+    sizeEl.style.display = sizeText ? '' : 'none';
   }
 
   if (speedEl) {
-    speedEl.textContent = st === 'downloading' ? formatDownloadSpeed(updateDownloadState.speed_bps) : '';
+    const spText = st === 'downloading' ? formatDownloadSpeed(updateDownloadState.speed_bps) : '';
+    speedEl.textContent = spText ? '↓ ' + spText : '';
+    speedEl.style.display = spText ? '' : 'none';
   }
 
   if (etaEl) {
     const etaStr = st === 'downloading' ? formatEtaDuration(updateDownloadState.eta_secs) : '';
     etaEl.textContent = etaStr ? t('support.dl.eta', null, { eta: etaStr }) : '';
+    etaEl.style.display = etaStr ? '' : 'none';
     etaEl.dir = 'auto';
   }
 
@@ -4202,14 +4305,23 @@ function renderDownloadCenter() {
     cancelBtn.style.display = st === 'verifying' ? 'none' : '';
     cancelBtn.disabled = false;
   }
+
+  drawDownloadSparkline();
 }
 
 async function startUpdateDownload() {
-  if (updateDownloading || !lastUpdateInfo || !lastUpdateInfo.download_url) return;
+  if (!lastUpdateInfo || !lastUpdateInfo.download_url) return;
+  // Allow resuming cleanly even if the previous paused invocation is still finishing its finally tick
+  if (updateDownloading && updateDownloadState.state === 'downloading') return;
+
+  const mySeq = ++updateDownloadSeq;
   updateDownloading = true;
+  dlSpeedHistory = [];
+  const urlFilename = (lastUpdateInfo.download_url.split('/').pop() || '').split(/[?#]/)[0];
   updateDownloadState = Object.assign({}, updateDownloadState, {
     state: 'downloading',
     error: null,
+    filename: updateDownloadState.filename || urlFilename,
     total: updateDownloadState.total || lastUpdateInfo.download_size || 0
   });
   renderUpdateCard();
@@ -4217,14 +4329,24 @@ async function startUpdateDownload() {
 
   try {
     if (updateProgressUnlisten) { updateProgressUnlisten(); updateProgressUnlisten = null; }
-    updateProgressUnlisten = await window.__TAURI__.event.listen('update-download-progress', (e) => {
+    const unlisten = await window.__TAURI__.event.listen('update-download-progress', (e) => {
+      if (mySeq !== updateDownloadSeq) return;
       const p = (e && e.payload) || {};
       updateDownloadState = Object.assign({}, updateDownloadState, p);
+      if (p.state === 'downloading' && typeof p.speed_bps === 'number' && p.speed_bps > 0) {
+        dlSpeedHistory.push(p.speed_bps);
+        if (dlSpeedHistory.length > 28) dlSpeedHistory.shift();
+      }
       if (p.state === 'completed' && p.file_path) {
         downloadedInstallerPath = p.file_path;
       }
       renderDownloadCenter();
     });
+    if (mySeq !== updateDownloadSeq) {
+      unlisten();
+      return;
+    }
+    updateProgressUnlisten = unlisten;
   } catch (e) {
     console.error('could not subscribe to download progress:', e);
   }
@@ -4234,6 +4356,7 @@ async function startUpdateDownload() {
       url: lastUpdateInfo.download_url,
       expectedSize: lastUpdateInfo.download_size || null
     });
+    if (mySeq !== updateDownloadSeq) return;
     downloadedInstallerPath = finalPath;
     updateDownloadState = Object.assign({}, updateDownloadState, {
       state: 'completed',
@@ -4250,6 +4373,7 @@ async function startUpdateDownload() {
       ready.dir = 'auto';
     }
   } catch (e) {
+    if (mySeq !== updateDownloadSeq) return;
     const msg = (e && e.message) ? e.message : String(e);
     if (msg === 'PAUSED') {
       updateDownloadState = Object.assign({}, updateDownloadState, {
@@ -4260,6 +4384,7 @@ async function startUpdateDownload() {
       });
     } else if (msg === 'CANCELLED') {
       downloadedInstallerPath = null;
+      dlSpeedHistory = [];
       updateDownloadState = {
         state: 'idle',
         downloaded: 0,
@@ -4281,10 +4406,12 @@ async function startUpdateDownload() {
       });
     }
   } finally {
-    if (updateProgressUnlisten) { updateProgressUnlisten(); updateProgressUnlisten = null; }
-    updateDownloading = false;
-    renderUpdateCard();
-    renderDownloadCenter();
+    if (mySeq === updateDownloadSeq) {
+      if (updateProgressUnlisten) { updateProgressUnlisten(); updateProgressUnlisten = null; }
+      updateDownloading = false;
+      renderUpdateCard();
+      renderDownloadCenter();
+    }
   }
 }
 
@@ -4295,6 +4422,7 @@ async function pauseUpdateDownload() {
     await invoke('pause_update_download');
   } catch (e) {
     console.error('pause update download failed:', e);
+    if (pauseBtn) pauseBtn.disabled = false;
   }
 }
 
@@ -4303,14 +4431,10 @@ function resumeUpdateDownload() {
 }
 
 async function cancelUpdateDownload() {
-  try {
-    await invoke('cancel_update_download', {
-      url: (lastUpdateInfo && lastUpdateInfo.download_url) || null
-    });
-  } catch (e) {
-    console.error('cancel update download failed:', e);
-  }
+  const mySeq = ++updateDownloadSeq;
+  if (updateProgressUnlisten) { updateProgressUnlisten(); updateProgressUnlisten = null; }
   downloadedInstallerPath = null;
+  dlSpeedHistory = [];
   updateDownloading = false;
   updateDownloadState = {
     state: 'idle',
@@ -4325,6 +4449,15 @@ async function cancelUpdateDownload() {
   };
   renderUpdateCard();
   renderDownloadCenter();
+
+  try {
+    await invoke('cancel_update_download', {
+      url: (lastUpdateInfo && lastUpdateInfo.download_url) || null
+    });
+  } catch (e) {
+    console.error('cancel update download failed:', e);
+  }
+  if (mySeq !== updateDownloadSeq) return;
 }
 
 // Hands the finished installer to the OS cleanly and lets the backend exit gracefully

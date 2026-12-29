@@ -37,6 +37,10 @@ static DOWNLOAD_CMD: Lazy<tokio::sync::watch::Sender<(u64, u8)>> = Lazy::new(|| 
     let (tx, _rx) = tokio::sync::watch::channel((0u64, DL_IDLE));
     tx
 });
+// Serializes `.part` file ownership across overlapping download/cancel calls so a cancelled
+// download always flushes and closes its Windows file handle before a cancel deletes `.part`
+// or a fresh Resume/Download reopens it.
+static DOWNLOAD_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct UpdateInfo {
@@ -394,6 +398,49 @@ mod tests {
         let _ = DOWNLOAD_CMD.send_replace((gen, DL_CANCELLED));
         assert_eq!(*rx.borrow(), (gen, DL_CANCELLED));
     }
+
+    #[test]
+    fn running_guard_resets_stale_running_but_preserves_paused() {
+        let gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = DOWNLOAD_CMD.send_replace((gen, DL_RUNNING));
+        {
+            let _g = DownloadRunningGuard(gen);
+        }
+        assert_eq!(*DOWNLOAD_CMD.borrow(), (gen, DL_IDLE));
+
+        let gen2 = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = DOWNLOAD_CMD.send_replace((gen2, DL_RUNNING));
+        {
+            let _g = DownloadRunningGuard(gen2);
+            let _ = DOWNLOAD_CMD.send_replace((gen2, DL_PAUSED));
+        }
+        assert_eq!(*DOWNLOAD_CMD.borrow(), (gen2, DL_PAUSED));
+    }
+
+    #[test]
+    fn prune_stale_installers_keeps_newer_partials_and_drops_older_or_current() {
+        let tmp = std::env::temp_dir().join("vxray_prune_stale_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let old_exe = tmp.join("Vxray_2.2_x64-setup.exe");
+        let cur_exe = tmp.join("Vxray_2.3_x64-setup.exe");
+        let next_part = tmp.join("Vxray_2.4_x64-setup.exe.part");
+        let next_meta = tmp.join("Vxray_2.4_x64-setup.exe.meta.json");
+        std::fs::write(&old_exe, b"old").unwrap();
+        std::fs::write(&cur_exe, b"cur").unwrap();
+        std::fs::write(&next_part, b"partial").unwrap();
+        std::fs::write(&next_meta, b"{}").unwrap();
+
+        prune_stale_installers_in_dir(&tmp, "2.3.0");
+
+        assert!(!old_exe.exists());
+        assert!(!cur_exe.exists());
+        assert!(next_part.exists());
+        assert!(next_meta.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 fn local_proxy_alive() -> bool {
@@ -456,15 +503,16 @@ async fn fetch_release_json(api_url: &str) -> Result<Option<GhRelease>, String> 
         }
     };
 
-    match try_once(false).await {
-        Ok(res) => Ok(res),
-        Err(direct_err) => {
-            if local_proxy_alive() {
-                try_once(true).await.map_err(|_| direct_err)
-            } else {
-                Err(direct_err)
-            }
+    // Prefer the active local Vxray proxy first when connected so users on filtered networks
+    // get instant update checks instead of waiting 12-25s for a direct timeout; automatically
+    // fail over to direct if the proxy stalls or fails.
+    if local_proxy_alive() {
+        match try_once(true).await {
+            Ok(res) => Ok(res),
+            Err(proxy_err) => try_once(false).await.map_err(|_| proxy_err),
         }
+    } else {
+        try_once(false).await
     }
 }
 
@@ -533,6 +581,65 @@ pub fn update_temp_dir() -> std::path::PathBuf {
     p.push("VxrayUpdate");
     let _ = std::fs::create_dir_all(&p);
     p
+}
+
+// Runs once at startup on a background thread. Removes installers (and their `.part` /
+// `.meta.json` companions) for any version that is not newer than the one now running --
+// i.e. the setup.exe that just updated us, or a stale older download -- so %TEMP% does not
+// collect a 25 MB file per release. A partial download of a *newer* release is kept so the
+// user can still Resume it after restarting the app. Unrecognised leftovers older than three
+// days are cleared too. Every step is best-effort; a locked file simply waits for next launch.
+pub fn prune_stale_installers() {
+    prune_stale_installers_in_dir(&update_temp_dir(), env!("CARGO_PKG_VERSION"));
+}
+
+fn prune_stale_installers_in_dir(dir: &std::path::Path, current: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let version_re = regex::Regex::new(r"(\d+(?:\.\d+)+)").ok();
+    let max_age = Duration::from_secs(3 * 24 * 3600);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let version = version_re
+            .as_ref()
+            .and_then(|re| re.captures(&name))
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string());
+        let stale = match version {
+            Some(v) => !is_newer(&v, current),
+            None => entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|age| age > max_age)
+                .unwrap_or(false),
+        };
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+// Clears the RUNNING flag when a download task ends by any route (error, retries exhausted,
+// early `?` return). Without it the shared command channel stayed RUNNING after a failure,
+// so reopening the Update Center reported a phantom "downloading" state with no task behind
+// it and hid both the Retry button and an already-completed installer. Pause and Cancel set
+// their own state first, so this only ever downgrades a stale RUNNING of *this* generation.
+struct DownloadRunningGuard(u64);
+
+impl Drop for DownloadRunningGuard {
+    fn drop(&mut self) {
+        let cur = *DOWNLOAD_CMD.borrow();
+        if cur == (self.0, DL_RUNNING) {
+            let _ = DOWNLOAD_CMD.send_replace((self.0, DL_IDLE));
+        }
+    }
 }
 
 // Drop the previous run's installer. Best-effort: a locked file just waits for the next
@@ -730,9 +837,17 @@ pub fn pause_update_download() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn cancel_update_download(app: AppHandle, url: Option<String>) -> Result<(), String> {
+pub async fn cancel_update_download(app: AppHandle, url: Option<String>) -> Result<(), String> {
     let gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = DOWNLOAD_CMD.send_replace((gen, DL_CANCELLED));
+
+    // Wait for any active download task to notice DL_CANCELLED and drop its Windows file handle
+    // on `.part` so `remove_file` never hits ERROR_SHARING_VIOLATION.
+    let _dl_guard = DOWNLOAD_LOCK.lock().await;
+    if DOWNLOAD_GEN.load(Ordering::SeqCst) != gen {
+        // A newer download already started after this cancel; do not touch its files.
+        return Ok(());
+    }
 
     if let Some(u) = url.filter(|s| !s.is_empty()) {
         let filename = clean_filename_from_url(&u);
@@ -776,7 +891,19 @@ pub async fn download_update(
     let dest = update_temp_dir().join(&filename);
     let (part_path, meta_path) = part_and_meta_paths(&dest);
 
-    // If a verified completed installer already sits on disk, hand it right back
+    // Start a brand-new active download generation (immediately wakes and stops any overlapping
+    // download so it drops its Windows file handle before we acquire DOWNLOAD_LOCK).
+    let my_gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = DOWNLOAD_CMD.send_replace((my_gen, DL_RUNNING));
+    let mut cmd_rx = DOWNLOAD_CMD.subscribe();
+    let _running_guard = DownloadRunningGuard(my_gen);
+
+    let _dl_guard = DOWNLOAD_LOCK.lock().await;
+    if DOWNLOAD_GEN.load(Ordering::SeqCst) != my_gen {
+        return Err("CANCELLED".to_string());
+    }
+
+    // Re-check final artifact under the lock in case an earlier download just completed
     if dest.exists() && validate_installer_file(&dest, expected_size).is_ok() {
         let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
         let path_str = dest.to_string_lossy().into_owned();
@@ -797,14 +924,8 @@ pub async fn download_update(
         );
         return Ok(path_str);
     } else if dest.exists() {
-        // Remove invalid/stale final artifact before starting fresh
         let _ = std::fs::remove_file(&dest);
     }
-
-    // Start a brand-new active download generation (cancels any overlapping download cleanly)
-    let my_gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = DOWNLOAD_CMD.send_replace((my_gen, DL_RUNNING));
-    let mut cmd_rx = DOWNLOAD_CMD.subscribe();
 
     // Resume existing `.part` if it matches this exact URL; otherwise start clean
     let mut total: u64 = expected_size.unwrap_or(0);
@@ -863,6 +984,14 @@ pub async fn download_update(
         },
     );
 
+    let cleanup_if_cancelled = || {
+        let (_, cur_state) = *DOWNLOAD_CMD.borrow();
+        if cur_state == DL_CANCELLED {
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&meta_path);
+        }
+    };
+
     for attempt in 0..8u32 {
         if let Some(sig) = check_signal(&cmd_rx) {
             if sig == DL_PAUSED {
@@ -883,9 +1012,18 @@ pub async fn download_update(
                 );
                 return Err("PAUSED".to_string());
             }
-            let _ = std::fs::remove_file(&part_path);
-            let _ = std::fs::remove_file(&meta_path);
+            cleanup_if_cancelled();
             return Err("CANCELLED".to_string());
+        }
+
+        // Keep `downloaded` strictly synced to the actual bytes flushed on disk before issuing
+        // a Range request so a partial write error can never desync the offset.
+        if attempt > 0 {
+            downloaded = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+            if total > 0 && downloaded > total {
+                downloaded = 0;
+                let _ = std::fs::remove_file(&part_path);
+            }
         }
 
         let route_label = if use_proxy { "proxy" } else { "direct" }.to_string();
@@ -909,6 +1047,28 @@ pub async fn download_update(
         };
 
         let Some(resp_result) = resp_res else {
+            if let Some(sig) = check_signal(&cmd_rx) {
+                if sig == DL_PAUSED {
+                    emit_progress(
+                        &app,
+                        DownloadProgress {
+                            state: "paused".to_string(),
+                            downloaded,
+                            total,
+                            percent: if total > 0 { downloaded.min(total) * 100 / total } else { 0 },
+                            speed_bps: 0,
+                            eta_secs: None,
+                            route: route_label,
+                            filename: filename.clone(),
+                            file_path: None,
+                            error: None,
+                        },
+                    );
+                    return Err("PAUSED".to_string());
+                }
+                cleanup_if_cancelled();
+                return Err("CANCELLED".to_string());
+            }
             continue;
         };
 
@@ -1110,8 +1270,7 @@ pub async fn download_update(
                 );
                 return Err("PAUSED".to_string());
             }
-            let _ = std::fs::remove_file(&part_path);
-            let _ = std::fs::remove_file(&meta_path);
+            cleanup_if_cancelled();
             return Err("CANCELLED".to_string());
         }
 
@@ -1139,11 +1298,41 @@ pub async fn download_update(
         }
     }
 
+    // Handle pause/cancel that arrived during the final attempt's backoff sleep
+    if let Some(sig) = check_signal(&cmd_rx) {
+        if sig == DL_PAUSED {
+            let cur_size = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(downloaded);
+            emit_progress(
+                &app,
+                DownloadProgress {
+                    state: "paused".to_string(),
+                    downloaded: cur_size,
+                    total,
+                    percent: if total > 0 { cur_size.min(total) * 100 / total } else { 0 },
+                    speed_bps: 0,
+                    eta_secs: None,
+                    route: if use_proxy { "proxy".into() } else { "direct".into() },
+                    filename: filename.clone(),
+                    file_path: None,
+                    error: None,
+                },
+            );
+            return Err("PAUSED".to_string());
+        }
+        cleanup_if_cancelled();
+        return Err("CANCELLED".to_string());
+    }
+
     // Verify integrity before moving `.part` into final installer path
     let final_size = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     if final_size == 0 || (total > 0 && final_size < total) {
-        let msg = if last_err.is_empty() {
-            "download incomplete — click Resume to continue".to_string()
+        // Retries are exhausted at this point, so an in-progress hint like "retrying..." would
+        // be a lie. Every byte so far is kept in `.part`, so Retry resumes from here.
+        let msg = if last_err.is_empty()
+            || last_err.ends_with("retrying...")
+            || last_err.ends_with("resuming...")
+        {
+            "connection lost — click Retry to resume where it stopped".to_string()
         } else {
             last_err
         };
@@ -1300,10 +1489,15 @@ pub async fn install_update(
         {
             use std::os::windows::ffi::OsStrExt;
             const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
 
             let parent_dir = installer_clone.parent().map(|p| p.to_path_buf());
             let already_admin = crate::core::manager::CoreManager::is_admin();
+
+            // Allow the spawned NSIS installer to take foreground focus cleanly instead of
+            // flashing behind other windows in the taskbar.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+            }
 
             if already_admin {
                 // Already elevated: launch GUI NSIS installer directly (NEVER pass CREATE_NO_WINDOW
@@ -1313,7 +1507,7 @@ pub async fn install_update(
                     cmd.current_dir(dir);
                 }
                 if cmd
-                    .creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS)
+                    .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
                     .spawn()
                     .is_ok()
                 {

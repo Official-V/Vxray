@@ -267,8 +267,8 @@ html[lang="fa"] .help-modal-body .help-rtl {
 }
 
 .tb-tun-sep {
-  margin-left: 2px;
-  margin-right: 4px;
+  margin-left: 0;
+  margin-right: 0;
 }
 
 /* Ultra-tiny plateless TUN toggle next to live ping (toggle on left, muted TUN text on right) */
@@ -277,7 +277,7 @@ html[lang="fa"] .help-modal-body .help-rtl {
   align-items: center;
   gap: 5px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 6px;
   cursor: pointer;
   user-select: none;
@@ -4847,8 +4847,7 @@ html[data-theme="light"] .sub-act-btn.btn-update.is-updating svg {
   align-items: center;
   gap: 7px;
   height: 24px;
-  min-width: 146px;
-  padding: 0 8px 0 0;
+  padding: 0 3px 0 0;
   border-radius: 7px;
   cursor: default;
   transition: background 0.16s ease;
@@ -4889,8 +4888,7 @@ html[data-theme="light"] .sub-act-btn.btn-update.is-updating svg {
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  width: 50px;
-  min-width: 50px;
+  min-width: 6ch;
   flex-shrink: 0;
   white-space: nowrap;
 }

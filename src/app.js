@@ -39,6 +39,26 @@ function applyTheme(theme) {
   if (typeof updateSmartDash === 'function') updateSmartDash(_lastDashState, _lastDashPing);
 }
 
+const VALID_SERVER_LAYOUTS = new Set(['comfortable', 'compact', 'list', 'grid']);
+
+function applyServerLayout(layout) {
+  const mode = VALID_SERVER_LAYOUTS.has(layout) ? layout : 'compact';
+  document.documentElement.setAttribute('data-server-layout', mode);
+  try { localStorage.setItem('vxray_server_layout', mode); } catch (_) {}
+  document.querySelectorAll('#server-layout-grid .layout-option-card').forEach((card) => {
+    const isActive = card.getAttribute('data-layout') === mode;
+    card.classList.toggle('active', isActive);
+    card.setAttribute('aria-checked', isActive ? 'true' : 'false');
+  });
+}
+
+function selectServerLayout(layout) {
+  applyServerLayout(layout);
+  const mode = VALID_SERVER_LAYOUTS.has(layout) ? layout : 'compact';
+  invoke('set_server_layout', { layout: mode })
+    .catch((err) => console.error('Failed to save server layout:', err));
+}
+
 function animateTextChange(element, newText) {
   if (!element || element.textContent === newText) return;
   element.style.transition = 'opacity 0.2s ease-in-out';
@@ -357,6 +377,7 @@ async function initApp() {
         rowStartMinimized.classList.add('enabled');
       }
       applyTheme(startupSettings.theme);
+      applyServerLayout(startupSettings.server_layout);
     }
   } catch (_) {}
 

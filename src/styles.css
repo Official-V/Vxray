@@ -1115,28 +1115,48 @@ html[lang="fa"] .help-modal-body .help-rtl {
   display: none !important;
 }
 
-/* 1. The Drawer Body (slides down from behind header) */
+/* 1. Compact, refined Announcement Drawer Body (low-profile amber edge + crisp smaller text) */
 .subscription-drawer-body {
-  width: calc(100% - 8px);
+  position: relative;
+  width: calc(100% - 12px);
   box-sizing: border-box;
-  margin: 4px 4px 0 4px;
-  padding: 14px 16px;
-  background: var(--surface-3);
-  border: 1.5px solid var(--announcement-accent, #fde047);
-  border-radius: 12px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), 0 0 18px var(--announcement-glow, rgba(253, 224, 71, 0.22)), inset 0 0 12px var(--announcement-inset, rgba(253, 224, 71, 0.04));
-  max-height: 400px;
+  margin: 3px 6px 0 6px;
+  padding: 6px 12px 6px 13px;
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.07) 0%, #101010 52%);
+  border: 1px solid rgba(250, 204, 21, 0.24);
+  border-radius: 8px;
+  box-shadow: inset 2.5px 0 0 rgba(250, 204, 21, 0.78), 0 4px 12px -6px rgba(0, 0, 0, 0.55);
+  max-height: 220px;
   opacity: 1;
   transform: translateY(0);
   overflow: hidden;
   user-select: text !important;
   -webkit-user-select: text !important;
-  transition: max-height 0.35s cubic-bezier(0.16, 1, 0.3, 1),
-              opacity 0.24s ease,
-              transform 0.26s cubic-bezier(0.16, 1, 0.3, 1),
-              margin 0.25s ease,
-              padding 0.25s ease,
-              border-color 0.25s ease;
+  transition: max-height 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+              opacity 0.18s ease,
+              transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              margin 0.2s ease,
+              padding 0.2s ease,
+              border-color 0.2s ease;
+}
+
+html[data-theme="light"] .subscription-drawer-body {
+  background: linear-gradient(90deg, rgba(217, 119, 6, 0.07) 0%, #ffffff 52%);
+  border-color: rgba(217, 119, 6, 0.26);
+  box-shadow: inset 2.5px 0 0 #d97706, 0 4px 12px -6px rgba(15, 23, 42, 0.12);
+}
+
+html[data-rtl="true"] .subscription-drawer-body {
+  padding: 6px 13px 6px 12px;
+  background: linear-gradient(270deg, rgba(250, 204, 21, 0.07) 0%, #101010 52%);
+  border-color: rgba(250, 204, 21, 0.24);
+  box-shadow: inset -2.5px 0 0 rgba(250, 204, 21, 0.78), 0 4px 12px -6px rgba(0, 0, 0, 0.55);
+}
+
+html[data-rtl="true"][data-theme="light"] .subscription-drawer-body {
+  background: linear-gradient(270deg, rgba(217, 119, 6, 0.07) 0%, #ffffff 52%);
+  border-color: rgba(217, 119, 6, 0.26);
+  box-shadow: inset -2.5px 0 0 #d97706, 0 4px 12px -6px rgba(15, 23, 42, 0.12);
 }
 
 .subscription-drawer-body.is-closed {
@@ -1148,19 +1168,19 @@ html[lang="fa"] .help-modal-body .help-rtl {
   margin-bottom: 0 !important;
   border-width: 0 !important;
   border-color: transparent !important;
-  transform: translateY(-8px) scale(0.98) !important;
+  transform: translateY(-5px) !important;
   pointer-events: none !important;
 }
 
 .announcement-content {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  gap: 8px;
   color: var(--solid);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 11.5px;
+  line-height: 1.4;
   font-weight: 500;
-  letter-spacing: 0.1px;
+  letter-spacing: 0.01em;
 }
 
 .announcement-text {
@@ -1171,16 +1191,15 @@ html[lang="fa"] .help-modal-body .help-rtl {
   color: var(--text-strong);
 }
 
-/* 2. The Zabooneh (Tongue / Handle at the bottom of the drawer) */
+/* 2. Slim Zabooneh Pull-Tab */
 .subscription-zabooneh-wrapper {
   display: flex;
   justify-content: flex-start;
-  padding-left: 20px;
-  margin-top: -1.5px;
-  margin-bottom: 5px;
+  padding-left: 18px;
+  margin-top: -1px;
+  margin-bottom: 3px;
   position: relative;
   z-index: 20;
-  transition: margin 0.25s ease;
 }
 
 .subscription-zabooneh {
@@ -1188,65 +1207,87 @@ html[lang="fa"] .help-modal-body .help-rtl {
   z-index: 22;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 14px 5px 11px;
-  background: var(--surface-3);
-  border: 1px solid var(--ov-022); /* All the way white border at first sight */
+  gap: 5px;
+  padding: 2px 9px 2.5px 8px;
+  background: #101010;
+  border: 1px solid var(--ov-015);
   border-top: none;
-  border-bottom-left-radius: 9px;
-  border-bottom-right-radius: 9px;
-  color: var(--solid); /* All the way white text at first sight */
-  font-size: 11px;
+  border-bottom-left-radius: 7px;
+  border-bottom-right-radius: 7px;
+  color: var(--text-secondary);
+  font-size: 9.5px;
   font-weight: 600;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.025em;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
   user-select: none !important;
   -webkit-user-select: none !important;
 }
 
 .subscription-zabooneh:hover {
-  background: var(--surface-3-hi);
-  border-color: var(--ov-045);
+  background: #161616;
+  border-color: var(--ov-03);
   color: var(--solid);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.55), 0 0 10px rgba(0,0,0,0.12);
-  transform: translateY(1px);
 }
 
-/* When open: turns into bright yellow alongside the drawer */
+html[data-theme="light"] .subscription-zabooneh {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: var(--text-muted);
+}
+
+html[data-theme="light"] .subscription-zabooneh:hover {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.28);
+  color: var(--text-strong);
+}
+
+/* Open tab blends seamlessly into the slim amber drawer */
 .subscription-zabooneh.tab-open {
-  background: var(--surface-3);
-  border: 1.5px solid #fde047; /* Bright electric luminous yellow */
+  background: #101010;
+  border: 1px solid rgba(250, 204, 21, 0.34);
   border-top: none;
-  color: #fef08a; /* Bright yellow text */
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5), 0 0 14px rgba(253, 224, 71, 0.32);
+  color: #fde047;
 }
 
 .subscription-zabooneh.tab-open:hover {
-  background: var(--surface-3-hi);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6), 0 0 18px rgba(253, 224, 71, 0.45);
+  background: #161616;
+  border-color: rgba(250, 204, 21, 0.52);
 }
 
-/* Seamless mask: completely removes the horizontal yellow dividing line between drawer and button */
+html[data-theme="light"] .subscription-zabooneh.tab-open {
+  background: #ffffff;
+  border-color: rgba(217, 119, 6, 0.38);
+  color: #b45309;
+}
+
+/* Seamless top fuse covering the 1px horizontal seam between drawer and tab */
 .subscription-zabooneh.tab-open::before {
   content: '';
   position: absolute;
-  top: -2.5px;
+  top: -1.5px;
   left: 0;
   right: 0;
-  height: 5px;
-  background: var(--surface-3);
+  height: 3px;
+  background: #101010;
   z-index: 30;
 }
 
 .subscription-zabooneh.tab-open:hover::before {
-  background: var(--surface-3-hi);
+  background: #161616;
+}
+
+html[data-theme="light"] .subscription-zabooneh.tab-open::before {
+  background: #ffffff;
 }
 
 .subscription-zabooneh.tab-open .ann-tab-chevron {
-  color: #fde047;
+  color: #facc15;
   transform: rotate(180deg);
+}
+
+html[data-theme="light"] .subscription-zabooneh.tab-open .ann-tab-chevron {
+  color: #b45309;
 }
 
 .ann-tab-icon {
@@ -1256,35 +1297,39 @@ html[lang="fa"] .help-modal-body .help-rtl {
   color: inherit;
   flex-shrink: 0;
   line-height: 1;
-  transition: color 0.22s ease, filter 0.22s ease;
+}
+
+.ann-tab-icon svg {
+  width: 10px;
+  height: 10px;
 }
 
 .subscription-zabooneh.tab-open .ann-tab-icon {
-  color: #fde047;
-  filter: drop-shadow(0 0 5px rgba(253, 224, 71, 0.6));
+  color: #facc15;
+}
+
+html[data-theme="light"] .subscription-zabooneh.tab-open .ann-tab-icon {
+  color: #b45309;
 }
 
 .ann-tab-label {
-  font-size: 11px;
+  font-size: 9.5px;
   font-weight: 600;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.025em;
   color: inherit;
-  transition: color 0.22s ease;
-}
-
-/* The open tab's electric yellow is the announcement accent and it stays on dark. On
-// the light theme that same yellow is illegible against the white drawer, so only the
-// label switches to ink -- the accent still carries the icon and the border. */
-html[data-theme="light"] .subscription-zabooneh.tab-open .ann-tab-label {
-  color: var(--text-strong);
 }
 
 .ann-tab-chevron {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--ov-07);
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.22s ease;
+  color: var(--text-faint);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), color 0.16s ease;
+}
+
+.ann-tab-chevron svg {
+  width: 9px;
+  height: 9px;
 }
 
 
@@ -2043,6 +2088,7 @@ html[data-theme="light"] .server-item.connected {
   gap: 7px;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .server-name {
@@ -7381,4 +7427,530 @@ html[data-rtl="true"] .support-dl-stats {
   border-color: rgba(74, 222, 128, 0.30);
   background: linear-gradient(180deg, rgba(74, 222, 128, 0.09), rgba(74, 222, 128, 0.03));
   box-shadow: 0 10px 26px -12px rgba(34, 197, 94, 0.25), inset 0 1px 0 rgba(74, 222, 128, 0.14);
+}
+
+
+/* ===== Settings -> Appearance: 4-Mode Server List Layout Picker ===== */
+.layout-picker-subtitle {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: -4px 0 12px 0;
+}
+
+html[data-rtl="true"] .layout-picker-subtitle {
+  text-align: right;
+  direction: rtl;
+}
+
+.server-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .server-layout-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.layout-option-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px;
+  border-radius: 13px;
+  background: #0d0d0d;
+  border: 1px solid var(--ov-01);
+  color: var(--text-strong);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.2s ease;
+}
+
+.layout-option-card:hover {
+  background: #141414;
+  border-color: var(--ov-022);
+}
+
+.layout-option-card.active {
+  background: #151515;
+  border-color: var(--solid);
+  box-shadow: 0 0 0 1px var(--ov-025), 0 8px 22px -12px rgba(255, 255, 255, 0.22);
+}
+
+html[data-theme="light"] .layout-option-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.10);
+}
+
+html[data-theme="light"] .layout-option-card:hover {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.24);
+}
+
+html[data-theme="light"] .layout-option-card.active {
+  background: #f8fafc;
+  border-color: #0f172a;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.18), 0 8px 20px -12px rgba(15, 23, 42, 0.22);
+}
+
+.layout-option-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--solid);
+  color: var(--solid-inv);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.75);
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.layout-option-card.active .layout-option-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+html[data-rtl="true"] .layout-option-check {
+  right: auto;
+  left: 8px;
+}
+
+.layout-option-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+html[data-rtl="true"] .layout-option-meta {
+  text-align: right;
+  direction: rtl;
+}
+
+.layout-option-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.layout-option-desc {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  line-height: 1.35;
+}
+
+/* Miniature Visual Preview Canvas inside each Layout Card */
+.layout-preview {
+  width: 100%;
+  height: 66px;
+  padding: 6px;
+  border-radius: 8px;
+  background: #060606;
+  border: 1px solid var(--ov-007);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+html[data-theme="light"] .layout-preview {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+.layout-preview .lp-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 5px;
+  background: #121212;
+  border: 1px solid var(--ov-008);
+  box-sizing: border-box;
+}
+
+html[data-theme="light"] .layout-preview .lp-row,
+html[data-theme="light"] .layout-preview .lp-cell {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.10);
+}
+
+.layout-preview .lp-row i,
+.layout-preview .lp-cell i {
+  display: block;
+  width: 8px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: var(--ov-03);
+  flex-shrink: 0;
+}
+
+.layout-preview .lp-row b,
+.layout-preview .lp-cell b {
+  display: block;
+  height: 4px;
+  flex: 1;
+  border-radius: 2px;
+  background: var(--ov-025);
+}
+
+.layout-preview .lp-row em {
+  display: block;
+  width: 14px;
+  height: 3.5px;
+  border-radius: 2px;
+  background: rgba(74, 222, 128, 0.65);
+  flex-shrink: 0;
+}
+
+.layout-preview .lp-row.is-hi,
+.layout-preview .lp-cell.is-hi {
+  border-color: rgba(74, 222, 128, 0.55);
+  background: rgba(74, 222, 128, 0.08);
+}
+
+/* Preview 1: Comfortable (big spaced plates) */
+.lp-comfortable { gap: 4px; }
+.lp-comfortable .lp-row { height: 15px; border-radius: 4px; }
+
+/* Preview 2: Compact (sleek medium plates) */
+.lp-compact { gap: 2.5px; }
+.lp-compact .lp-row { height: 11px; border-radius: 3px; }
+
+/* Preview 3: Explorer List (flush rows with hairline dividers inside one sheet) */
+.lp-list { padding: 5px; }
+.lp-list .lp-sheet {
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  background: #0e0e0e;
+  border: 1px solid var(--ov-012);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+html[data-theme="light"] .lp-list .lp-sheet {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+.lp-list .lp-row {
+  flex: 1;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--ov-008);
+  background: transparent;
+}
+.lp-list .lp-row:last-child { border-bottom: none; }
+.lp-list .lp-row.is-hi {
+  background: rgba(74, 222, 128, 0.10);
+  box-shadow: inset 2px 0 0 #4ade80;
+}
+
+/* Preview 4: Bento Grid (2x2 cards) */
+.lp-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.lp-grid .lp-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #121212;
+  border: 1px solid var(--ov-008);
+}
+
+
+/* =====================================================================
+   Server List Layout Modes (html[data-server-layout="..."])
+   Default ("compact") lives in the base .server-item rules above.
+   ===================================================================== */
+
+/* ---- Mode 1: Comfortable (Classic spacious plates) ---- */
+html[data-server-layout="comfortable"] .group-servers {
+  padding: 6px 3px 3px 3px;
+}
+
+html[data-server-layout="comfortable"] .server-item {
+  height: 50px;
+  padding: 0 14px;
+  border-radius: 12px;
+  margin-bottom: 6px;
+  gap: 13px;
+  contain-intrinsic-size: auto 50px;
+}
+
+html[data-server-layout="comfortable"] .server-item::after {
+  height: 20px;
+}
+
+html[data-server-layout="comfortable"] .server-flag {
+  width: 26px;
+  height: 18px;
+  border-radius: 4.5px;
+}
+
+html[data-server-layout="comfortable"] .server-name {
+  font-size: 14.5px;
+}
+
+html[data-server-layout="comfortable"] .server-proto-tag {
+  font-size: 9px;
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+
+html[data-server-layout="comfortable"] .server-latency {
+  font-size: 11.5px;
+  min-width: 60px;
+}
+
+html[data-server-layout="comfortable"] .server-actions {
+  border-radius: 8px;
+  padding: 2px;
+}
+
+html[data-server-layout="comfortable"] .server-action-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+html[data-server-layout="comfortable"] .server-action-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+
+/* ---- Mode 3: Explorer List (Unified sleek sheet, flush rows + hairline dividers) ---- */
+html[data-server-layout="list"] .group-servers {
+  margin: 4px 2px 2px 2px;
+  padding: 0;
+  border-radius: 10px;
+  background: #0a0a0a;
+  border: 1px solid var(--ov-01);
+  overflow: hidden;
+}
+
+html[data-server-layout="list"][data-theme="light"] .group-servers {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.10);
+}
+
+html[data-server-layout="list"] .server-item {
+  height: 31px;
+  padding: 0 10px 0 11px;
+  margin-bottom: 0;
+  border-radius: 0;
+  border: none;
+  border-bottom: 1px solid var(--ov-006);
+  background: transparent;
+  gap: 9px;
+  contain-intrinsic-size: auto 31px;
+}
+
+html[data-server-layout="list"] .server-item:last-child {
+  border-bottom: none;
+}
+
+html[data-server-layout="list"] .server-item:nth-child(even):not(:hover):not(.connected):not(.processing):not(.timeout):not(.selected):not(.failed) {
+  background: rgba(255, 255, 255, 0.014);
+}
+
+html[data-server-layout="list"][data-theme="light"] .server-item:nth-child(even):not(:hover):not(.connected):not(.processing):not(.timeout):not(.selected):not(.failed) {
+  background: rgba(15, 23, 42, 0.02);
+}
+
+/* Flush rows use the crisp vertical left rail + surface wash instead of floating top hairlines */
+html[data-server-layout="list"] .server-item::before {
+  display: none;
+}
+
+html[data-server-layout="list"] .server-item::after {
+  height: 15px;
+  width: 2.5px;
+}
+
+html[data-server-layout="list"] .server-item:hover:not(.dragging) {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+html[data-server-layout="list"][data-theme="light"] .server-item:hover:not(.dragging) {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+html[data-server-layout="list"] .server-item.selected {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html[data-server-layout="list"][data-theme="light"] .server-item.selected {
+  background: rgba(15, 23, 42, 0.075);
+}
+
+html[data-server-layout="list"] .server-item.connected {
+  background: rgba(74, 222, 128, 0.085);
+}
+
+html[data-server-layout="list"] .server-item.connected:hover:not(.dragging) {
+  background: rgba(74, 222, 128, 0.13);
+}
+
+html[data-server-layout="list"] .server-item.processing,
+html[data-server-layout="list"] .server-item.timeout {
+  background: rgba(250, 204, 21, 0.08);
+}
+
+html[data-server-layout="list"] .server-item.failed {
+  background: rgba(248, 113, 113, 0.045);
+}
+
+html[data-server-layout="list"] .server-flag {
+  width: 18px;
+  height: 12px;
+  border-radius: 2.5px;
+}
+
+html[data-server-layout="list"] .server-flag svg {
+  width: 10px;
+  height: 10px;
+}
+
+html[data-server-layout="list"] .server-name {
+  font-size: 12.2px;
+  font-weight: 500;
+}
+
+html[data-server-layout="list"] .server-item.connected .server-name,
+html[data-server-layout="list"] .server-item:hover .server-name {
+  font-weight: 600;
+}
+
+html[data-server-layout="list"] .server-proto-tag {
+  font-size: 8px;
+  padding: 1.5px 4.5px;
+  border-radius: 3.5px;
+}
+
+html[data-server-layout="list"] .server-latency {
+  font-size: 10.5px;
+  min-width: 48px;
+}
+
+html[data-server-layout="list"] .server-actions {
+  padding: 1px 2px;
+  border-radius: 6px;
+  background: transparent;
+  border-color: transparent;
+}
+
+html[data-server-layout="list"] .server-action-btn {
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
+}
+
+html[data-server-layout="list"] .server-action-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+
+/* ---- Mode 4: Bento Grid (2-Column Precision Cards) ---- */
+html[data-server-layout="grid"] .group-servers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 5px 2px 2px 2px;
+}
+
+@media (max-width: 640px) {
+  html[data-server-layout="grid"] .group-servers {
+    grid-template-columns: 1fr;
+  }
+}
+
+html[data-server-layout="grid"] .server-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  height: 60px;
+  padding: 7px 11px;
+  margin-bottom: 0;
+  border-radius: 11px;
+  row-gap: 4px;
+  column-gap: 8px;
+  contain-intrinsic-size: auto 60px;
+}
+
+html[data-server-layout="grid"] .server-item::after {
+  height: 22px;
+}
+
+html[data-server-layout="grid"] .server-flag {
+  grid-column: 1;
+  grid-row: 1;
+  width: 22px;
+  height: 15px;
+}
+
+html[data-server-layout="grid"] .server-identity {
+  display: contents;
+}
+
+html[data-server-layout="grid"] .server-name {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+html[data-server-layout="grid"] .server-latency:not(.tcp) {
+  grid-column: 3;
+  grid-row: 1;
+  min-width: auto;
+  font-size: 11px;
+}
+
+html[data-server-layout="grid"] .server-proto-tag {
+  grid-column: 1 / 3;
+  grid-row: 2;
+  justify-self: start;
+}
+
+html[data-server-layout="grid"] .server-latency.tcp {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: end;
+  min-width: auto;
+}
+
+html[data-server-layout="grid"] .server-actions {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  justify-self: end;
+  padding: 1px 2px;
+  border-radius: 6px;
+}
+
+html[data-server-layout="grid"] .server-action-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 4.5px;
+}
+
+html[data-server-layout="grid"] .server-action-btn svg {
+  width: 12px;
+  height: 12px;
 }

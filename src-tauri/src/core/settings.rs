@@ -151,6 +151,10 @@ fn default_theme() -> String {
     "dark".to_string()
 }
 
+fn default_server_layout() -> String {
+    "compact".to_string()
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct UiState {
     #[serde(default)]
@@ -179,6 +183,8 @@ pub struct UiState {
     pub auto_update_subs: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_server_layout")]
+    pub server_layout: String,
 }
 
 impl Default for UiState {
@@ -197,6 +203,7 @@ impl Default for UiState {
             subscription_order: vec![],
             auto_update_subs: true,
             theme: default_theme(),
+            server_layout: default_server_layout(),
         }
     }
 }

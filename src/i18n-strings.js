@@ -216,6 +216,16 @@ const I18N_STRINGS = {
   "settings.theme.name": { en: "Light Theme", fa: "تم روشن", ru: "Светлая тема", zh: "浅色主题", tr: "Açık Tema" },
   "settings.theme.desc": { en: "Flip the whole interface to a light palette", fa: "کل رابط رو به یه پالت روشن تغییر بده", ru: "Переключить весь интерфейс на светлую палитру", zh: "将整个界面切换为浅色配色", tr: "Tüm arayüzü açık bir palete çevir" },
   "settings.theme.active": { en: "Active", fa: "فعال", ru: "Активна", zh: "已启用", tr: "Etkin" },
+  "settings.group.server_layout": { en: "Server List Layout", fa: "چیدمان لیست سرورها", ru: "Вид списка серверов", zh: "服务器列表布局", tr: "Sunucu Listesi Düzeni" },
+  "settings.server_layout.desc": { en: "Choose the plate size and density for server rows", fa: "اندازه و فشردگی پلیت‌های سرورها را انتخاب کنید", ru: "Выберите размер и плотность карточек серверов", zh: "选择服务器列表卡片的尺寸与密度", tr: "Sunucu satırlarının boyutunu ve yoğunluğunu seçin" },
+  "settings.layout.comfortable.name": { en: "Comfortable", fa: "بزرگ و کلاسیک", ru: "Крупный", zh: "宽敞", tr: "Geniş" },
+  "settings.layout.comfortable.desc": { en: "Spacious classic plates", fa: "پلیت‌های بزرگ مثل نسخه‌های قبل", ru: "Крупные классические карточки", zh: "经典宽敞大卡片", tr: "Geniş klasik plakalar" },
+  "settings.layout.compact.name": { en: "Compact", fa: "متعادل", ru: "Компактный", zh: "紧凑", tr: "Kompakt" },
+  "settings.layout.compact.desc": { en: "Balanced sleek plates", fa: "نه خیلی بزرگ، نه خیلی ریز", ru: "Сбалансированные аккуратные", zh: "均衡精致卡片", tr: "Dengeli şık plakalar" },
+  "settings.layout.list.name": { en: "Explorer List", fa: "لیست فشرده", ru: "Список", zh: "极简列表", tr: "Liste" },
+  "settings.layout.list.desc": { en: "Flush rows with dividers", fa: "ردیف‌های چسبیده با خط جداکننده", ru: "Сплошной список с разделителями", zh: "紧贴行与细线分隔", tr: "Ayırıcılı bitişik satırlar" },
+  "settings.layout.grid.name": { en: "Bento Grid", fa: "شبکه دو ستونه", ru: "Сетка 2×", zh: "双列网格", tr: "Izgara" },
+  "settings.layout.grid.desc": { en: "Two-column mini cards", fa: "کارت‌های دو ستونه کنار هم", ru: "Двухколоночные мини-карточки", zh: "双列紧凑卡片", tr: "İki sütunlu mini kartlar" },
 
   // ---- Settings: Advanced ----
   "settings.group.network_security": { en: "Network & Routing Security", fa: "امنیت شبکه و مسیریابی", ru: "Сетевая безопасность и маршрутизация", zh: "网络与路由安全", tr: "Ağ ve Yönlendirme Güvenliği" },

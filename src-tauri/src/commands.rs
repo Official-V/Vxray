@@ -3227,6 +3227,21 @@ pub fn set_theme(
 }
 
 #[tauri::command]
+pub fn set_server_layout(
+    layout: String,
+    settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
+) -> Result<(), String> {
+    let normalized = match layout.as_str() {
+        "comfortable" | "compact" | "list" | "grid" => layout,
+        _ => "compact".to_string(),
+    };
+    let mut s = settings.lock().unwrap();
+    s.settings.ui.server_layout = normalized;
+    let _ = s.save();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn revive_tun(
     core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
 ) -> Result<bool, String> {

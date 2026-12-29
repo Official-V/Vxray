@@ -1004,6 +1004,7 @@ fn main() {
         ,
             commands::get_dns_settings,
             commands::set_theme,
+            commands::set_server_layout,
             commands::set_language,
             commands::get_language,
             commands::browse_executable,

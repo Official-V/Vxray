@@ -31,6 +31,12 @@
       if (savedTheme === 'light' || savedTheme === 'dark') {
         document.documentElement.setAttribute('data-theme', savedTheme);
       }
+      var savedLayout = localStorage.getItem('vxray_server_layout');
+      if (savedLayout === 'comfortable' || savedLayout === 'compact' || savedLayout === 'list' || savedLayout === 'grid') {
+        document.documentElement.setAttribute('data-server-layout', savedLayout);
+      } else {
+        document.documentElement.setAttribute('data-server-layout', 'compact');
+      }
     } catch (_) {}
   </script>
 </head>
@@ -515,6 +521,78 @@
           <span class="setting-desc" data-i18n="settings.theme.desc">Switch the interface to a light palette</span>
         </div>
         <label class="toggle-switch"><input type="checkbox" id="toggle-light-theme"><span class="toggle-slider"></span></label>
+      </div>
+    </div>
+
+    <div class="settings-group">
+      <h3 class="settings-group-title" data-i18n="settings.group.server_layout">Server List Layout</h3>
+      <div class="layout-picker-subtitle" data-i18n="settings.server_layout.desc">Choose the plate size and density for server rows</div>
+      <div class="server-layout-grid" id="server-layout-grid" role="radiogroup" aria-label="Server List Layout">
+        <button type="button" class="layout-option-card" data-layout="comfortable" onclick="selectServerLayout('comfortable')" role="radio" aria-checked="false">
+          <div class="layout-preview lp-comfortable" aria-hidden="true">
+            <span class="lp-row"><i></i><b></b><em></em></span>
+            <span class="lp-row is-hi"><i></i><b></b><em></em></span>
+            <span class="lp-row"><i></i><b></b><em></em></span>
+          </div>
+          <div class="layout-option-meta">
+            <span class="layout-option-name" data-i18n="settings.layout.comfortable.name">Comfortable</span>
+            <span class="layout-option-desc" data-i18n="settings.layout.comfortable.desc">Spacious classic plates</span>
+          </div>
+          <span class="layout-option-check" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          </span>
+        </button>
+
+        <button type="button" class="layout-option-card active" data-layout="compact" onclick="selectServerLayout('compact')" role="radio" aria-checked="true">
+          <div class="layout-preview lp-compact" aria-hidden="true">
+            <span class="lp-row"><i></i><b></b><em></em></span>
+            <span class="lp-row is-hi"><i></i><b></b><em></em></span>
+            <span class="lp-row"><i></i><b></b><em></em></span>
+            <span class="lp-row"><i></i><b></b><em></em></span>
+          </div>
+          <div class="layout-option-meta">
+            <span class="layout-option-name" data-i18n="settings.layout.compact.name">Compact</span>
+            <span class="layout-option-desc" data-i18n="settings.layout.compact.desc">Balanced sleek plates</span>
+          </div>
+          <span class="layout-option-check" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          </span>
+        </button>
+
+        <button type="button" class="layout-option-card" data-layout="list" onclick="selectServerLayout('list')" role="radio" aria-checked="false">
+          <div class="layout-preview lp-list" aria-hidden="true">
+            <div class="lp-sheet">
+              <span class="lp-row"><i></i><b></b><em></em></span>
+              <span class="lp-row is-hi"><i></i><b></b><em></em></span>
+              <span class="lp-row"><i></i><b></b><em></em></span>
+              <span class="lp-row"><i></i><b></b><em></em></span>
+              <span class="lp-row"><i></i><b></b><em></em></span>
+            </div>
+          </div>
+          <div class="layout-option-meta">
+            <span class="layout-option-name" data-i18n="settings.layout.list.name">Explorer List</span>
+            <span class="layout-option-desc" data-i18n="settings.layout.list.desc">Flush rows with dividers</span>
+          </div>
+          <span class="layout-option-check" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          </span>
+        </button>
+
+        <button type="button" class="layout-option-card" data-layout="grid" onclick="selectServerLayout('grid')" role="radio" aria-checked="false">
+          <div class="layout-preview lp-grid" aria-hidden="true">
+            <span class="lp-cell is-hi"><i></i><b></b></span>
+            <span class="lp-cell"><i></i><b></b></span>
+            <span class="lp-cell"><i></i><b></b></span>
+            <span class="lp-cell"><i></i><b></b></span>
+          </div>
+          <div class="layout-option-meta">
+            <span class="layout-option-name" data-i18n="settings.layout.grid.name">Bento Grid</span>
+            <span class="layout-option-desc" data-i18n="settings.layout.grid.desc">Two-column mini cards</span>
+          </div>
+          <span class="layout-option-check" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          </span>
+        </button>
       </div>
     </div>
   </div>

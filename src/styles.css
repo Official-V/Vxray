@@ -1122,8 +1122,6 @@ html[lang="fa"] .help-modal-body .help-rtl {
   margin: 4px 4px 0 4px;
   padding: 14px 16px;
   background: var(--surface-3);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   border: 1.5px solid var(--announcement-accent, #fde047);
   border-radius: 12px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), 0 0 18px var(--announcement-glow, rgba(253, 224, 71, 0.22)), inset 0 0 12px var(--announcement-inset, rgba(253, 224, 71, 0.04));
@@ -1193,8 +1191,6 @@ html[lang="fa"] .help-modal-body .help-rtl {
   gap: 7px;
   padding: 5px 14px 5px 11px;
   background: var(--surface-3);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--ov-022); /* All the way white border at first sight */
   border-top: none;
   border-bottom-left-radius: 9px;
@@ -1719,45 +1715,44 @@ html[data-theme="light"] .sub-quota-bar-fill.time-healthy {
 
 .group-servers {
   overflow: visible;
-  max-height: 2000px;
-  transition: max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s ease;
-  opacity: 1;
-  padding: 4px 4px 2px 4px;
+  padding: 4px 2px 2px 2px;
 }
 
 .sub-group.collapsed .group-servers {
-  max-height: 0 !important;
-  opacity: 0 !important;
-  overflow: hidden !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
-  margin: 0 !important;
-  
+  display: none !important;
 }
 
-/* Server Item — Featherweight GPU-Composited Precision Plate */
+/* Server Item — Sleek 38px High-Density GPU-Optimized Plate */
 .server-item {
   position: relative;
   display: flex;
   align-items: center;
-  padding: 10px 13px;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 11px;
   background: #0b0b0b;
   border: 1px solid var(--ov-007);
-  border-radius: 13px;
-  margin-bottom: 6px;
+  border-radius: 9px;
+  margin-bottom: 3px;
   cursor: grab;
-  gap: 12px;
+  gap: 10px;
   user-select: none;
   -webkit-user-select: none;
-  contain: layout style;
-  transition: background-color 0.16s ease, border-color 0.18s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 38px;
+  contain: layout paint style;
+  transition: background-color 0.14s ease, border-color 0.16s ease;
 }
 
-/* Pure GPU-composited expanding top specular edge (zero layout/repaint overhead) */
+.server-item:last-child {
+  margin-bottom: 0;
+}
+
+/* Pure GPU-composited expanding top specular edge (inside border-box so paint containment never clips) */
 .server-item::before {
   content: '';
   position: absolute;
-  top: -1px;
+  top: 0;
   left: 6%;
   right: 6%;
   height: 1px;
@@ -1766,7 +1761,7 @@ html[data-theme="light"] .sub-quota-bar-fill.time-healthy {
   opacity: 0;
   transform: scaleX(0.24);
   transform-origin: center;
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
 }
 
 /* Sleek vertical left accent rail that locks into place smoothly on hover / active states */
@@ -1776,13 +1771,13 @@ html[data-theme="light"] .sub-quota-bar-fill.time-healthy {
   left: 0;
   top: 50%;
   width: 2.5px;
-  height: 18px;
+  height: 16px;
   border-radius: 0 3px 3px 0;
   background: var(--solid);
   pointer-events: none;
   opacity: 0;
-  transform: translateY(-50%) scaleY(0.35);
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+  transform: translateY(-50%) scaleY(0.3);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s ease;
 }
 
 .server-item:active {
@@ -1797,17 +1792,16 @@ html[data-theme="light"] .sub-quota-bar-fill.time-healthy {
 }
 
 .server-item.drag-target-above {
-  border-top: 2.5px solid var(--solid) !important;
+  border-top: 2px solid var(--solid) !important;
 }
 
 .server-item.drag-target-below {
-  border-bottom: 2.5px solid var(--solid) !important;
+  border-bottom: 2px solid var(--solid) !important;
 }
 
 .server-item:hover:not(.dragging) {
   background: #131313;
   border-color: var(--ov-018);
-  transform: translateY(-1px);
 }
 
 .server-item:hover:not(.dragging)::before {
@@ -1918,29 +1912,27 @@ html[data-theme="light"] .server-item.connected {
   0% {
     opacity: 1;
     transform: scale(1) translateX(0);
-    max-height: 70px;
-    margin-bottom: 6px;
-    filter: blur(0);
+    height: 38px;
+    margin-bottom: 3px;
   }
-  25% {
+  28% {
     opacity: 0.85;
-    transform: scale(0.96) translateX(-8px);
+    transform: scale(0.97) translateX(-8px);
     background-color: rgba(239, 68, 68, 0.16) !important;
     border-color: rgba(239, 68, 68, 0.45) !important;
-    box-shadow: 0 0 16px rgba(239, 68, 68, 0.28) !important;
-    filter: blur(0.5px);
   }
-  60% {
-    opacity: 0.3;
-    transform: scale(0.9) translateX(-24px);
+  65% {
+    opacity: 0.25;
+    transform: scale(0.92) translateX(-22px);
     background-color: rgba(239, 68, 68, 0.08) !important;
     border-color: transparent !important;
-    filter: blur(3px);
   }
   100% {
     opacity: 0;
     pointer-events: none;
-    transform: scale(0.82) translateX(-36px);
+    transform: scale(0.86) translateX(-32px);
+    height: 0 !important;
+    min-height: 0 !important;
     max-height: 0 !important;
     padding-top: 0 !important;
     padding-bottom: 0 !important;
@@ -1948,7 +1940,6 @@ html[data-theme="light"] .server-item.connected {
     margin-bottom: 0 !important;
     border-width: 0 !important;
     border-color: transparent !important;
-    filter: blur(6px);
   }
 }
 
@@ -1964,9 +1955,8 @@ html[data-theme="light"] .server-item.connected {
   top: -1000px;
   left: -1000px;
   width: 260px;
-  height: 42px;
+  height: 38px;
   background: var(--surface-3);
-  backdrop-filter: blur(16px);
   border: 1.5px solid var(--ov-055);
   border-radius: 12px;
   display: flex;
@@ -2021,9 +2011,9 @@ html[data-theme="light"] .server-item.connected {
 
 
 .server-flag {
-  width: 28px;
-  height: 20px;
-  border-radius: 5px;
+  width: 22px;
+  height: 15px;
+  border-radius: 3.5px;
   background: var(--ov-004);
   border: 1px solid var(--ov-01);
   display: flex;
@@ -2031,7 +2021,7 @@ html[data-theme="light"] .server-item.connected {
   justify-content: center;
   flex-shrink: 0;
   overflow: hidden;
-  font-size: 14px;
+  font-size: 12px;
 }
 
 .server-flag img {
@@ -2042,22 +2032,22 @@ html[data-theme="light"] .server-item.connected {
 }
 
 .server-flag svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   opacity: 0.65;
 }
 
 .server-identity {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex: 1;
   min-width: 0;
 }
 
 .server-name {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13px;
   letter-spacing: -0.01em;
   color: var(--solid);
   overflow: hidden;
@@ -2067,17 +2057,17 @@ html[data-theme="light"] .server-item.connected {
 
 .server-proto-tag {
   flex-shrink: 0;
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.055em;
   line-height: 1;
-  padding: 3px 6px;
-  border-radius: 5px;
+  padding: 2px 5px;
+  border-radius: 4px;
   background: var(--ov-004);
   border: 1px solid var(--ov-008);
   color: var(--text-faint);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  transition: color 0.16s ease, border-color 0.16s ease;
+  transition: color 0.14s ease, border-color 0.14s ease;
 }
 
 .server-item:hover .server-proto-tag,
@@ -2177,11 +2167,11 @@ html[data-theme="light"] .server-item.connected .server-proto-tag {
 }
 
 .server-latency {
-  min-width: 64px;
+  min-width: 54px;
   width: auto;
   text-align: right;
   font-weight: 600;
-  font-size: 11.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.015em;
   color: var(--text-secondary);
@@ -2189,7 +2179,7 @@ html[data-theme="light"] .server-item.connected .server-proto-tag {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  min-height: 18px;
+  min-height: 16px;
 }
 
 .server-latency.latency-fade-in {
@@ -2209,17 +2199,18 @@ html[data-theme="light"] .server-item.connected .server-proto-tag {
 
 .server-latency.green {
   color: var(--success);
-  text-shadow: 0 0 10px rgba(74, 222, 128, 0.45);
+}
+
+.server-item.connected .server-latency.green {
+  text-shadow: 0 0 8px rgba(74, 222, 128, 0.42);
 }
 
 .server-latency.yellow {
   color: var(--warning);
-  text-shadow: 0 0 10px rgba(250, 204, 21, 0.45);
 }
 
 .server-latency.red {
   color: var(--error);
-  text-shadow: none;
 }
 
 /* Silky GPU-composited luminous white circular comet spinner.
@@ -2345,20 +2336,20 @@ html[data-theme="light"] .latency-spinner::after {
   opacity: 1;
 }
 
-/* Server Action Pill Dock (pure GPU transform + opacity reveal) */
+/* Server Action Pill Dock (compact 26px height, pure GPU transform + opacity reveal) */
 .server-actions {
   display: inline-flex;
   align-items: center;
   gap: 1px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: 7px;
   background: var(--ov-004);
   border: 1px solid var(--ov-008);
   flex-shrink: 0;
   opacity: 0;
   transform: translateX(6px);
   pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .server-item:hover .server-actions,
@@ -2373,15 +2364,20 @@ html[data-theme="light"] .latency-spinner::after {
   background: transparent;
   color: var(--text-faint);
   border: none;
-  font-size: 15px;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  font-size: 13px;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.server-action-btn svg {
+  width: 13px;
+  height: 13px;
 }
 
 .server-action-btn:hover {

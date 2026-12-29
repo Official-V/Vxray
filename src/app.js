@@ -550,6 +550,7 @@ async function refreshServerList() {
       return 0;
     });
 
+    const listFrag = document.createDocumentFragment();
     for (const [groupKey, groupData] of groupEntries) {
       const servers = groupData.servers || [];
       const isCollapsed = collapsedGroups[groupKey] || false;
@@ -1079,14 +1080,17 @@ async function refreshServerList() {
         }
       });
 
+      const serversFrag = document.createDocumentFragment();
       for (const s of servers) {
         const item = createServerItem(s, groupKey);
-        serversContainer.appendChild(item);
+        serversFrag.appendChild(item);
       }
+      serversContainer.appendChild(serversFrag);
 
       groupEl.appendChild(serversContainer);
-      serverList.appendChild(groupEl);
+      listFrag.appendChild(groupEl);
     }
+    serverList.appendChild(listFrag);
 
     // Add dragover to the server list container itself to prevent cross cursor in gaps.
     // refreshServerList re-runs on every pin, update, delete and language change, and a plain
@@ -1144,6 +1148,10 @@ function createServerItem(serverData, groupKey) {
       const img = document.createElement('img');
       img.src = `https://flagcdn.com/w40/${code}.png`;
       img.alt = code;
+      img.width = 22;
+      img.height = 15;
+      img.loading = 'lazy';
+      img.decoding = 'async';
       img.onerror = () => { flagEl.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>'; };
       flagEl.appendChild(img);
     } else {

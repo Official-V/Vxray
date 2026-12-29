@@ -319,6 +319,32 @@ async function initApp() {
     });
   });
 
+  // Delegated, rAF-throttled cursor spotlight for Server List plates, Subscription Headers,
+  // and Subscription Management cards (single lightweight listener per container -> zero lag).
+  const attachPlateSpotlight = (containerId, selector) => {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    let pendingEv = null;
+    let rafScheduled = false;
+    container.addEventListener('pointermove', (e) => {
+      pendingEv = e;
+      if (rafScheduled) return;
+      rafScheduled = true;
+      requestAnimationFrame(() => {
+        rafScheduled = false;
+        const ev = pendingEv;
+        if (!ev || !ev.target || !ev.target.closest) return;
+        const plate = ev.target.closest(selector);
+        if (!plate || !container.contains(plate)) return;
+        const rect = plate.getBoundingClientRect();
+        plate.style.setProperty('--plate-x', `${(ev.clientX - rect.left).toFixed(1)}px`);
+        plate.style.setProperty('--plate-y', `${(ev.clientY - rect.top).toFixed(1)}px`);
+      });
+    }, { passive: true });
+  };
+  attachPlateSpotlight('server-list', '.group-header, .server-item');
+  attachPlateSpotlight('subscriptions-list', '.sub-manage-card');
+
   // Load TUN state
   try {
     const tunEnabled = await invoke('get_tun_enabled');

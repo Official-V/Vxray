@@ -287,6 +287,10 @@
           <div class="routing-tab-bar">
             <button class="routing-tab-btn active" data-rtab="bypass" onclick="switchRoutingTab('bypass')" data-i18n="routing.mode.bypass.name">Bypass Mode</button>
             <button class="routing-tab-btn" data-rtab="proxy" onclick="switchRoutingTab('proxy')" data-i18n="routing.mode.proxy_only.name">Proxy Only Mode</button>
+            <button class="routing-tab-btn routing-tab-monitor" data-rtab="monitor" onclick="switchRoutingTab('monitor')">
+              <span class="monitor-tab-dot" id="monitor-tab-dot" aria-hidden="true"></span>
+              <span data-i18n="routing.monitor.tab">Live Monitor</span>
+            </button>
             <!-- The mode switch belongs on this bar, not in a header inside one pane: the bar is
             the one element visible from both lists, and a switch that only appears on one tab
             reads as gone the moment the other list is open. It is the same small control TUN
@@ -415,6 +419,54 @@
           </div>
           </div>
 
+          <div class="routing-pane" id="routing-pane-monitor">
+            <div class="monitor-toolbar">
+              <div class="monitor-filters" role="tablist">
+                <button type="button" class="monitor-filter-pill active" data-mfilter="all" onclick="setMonitorFilter('all')">
+                  <span data-i18n="routing.monitor.filter_all">All</span>
+                  <span class="monitor-pill-count" id="monitor-count-all">0</span>
+                </button>
+                <button type="button" class="monitor-filter-pill" data-mfilter="proxy" onclick="setMonitorFilter('proxy')">
+                  <span class="monitor-dot is-proxy"></span>
+                  <span data-i18n="routing.monitor.filter_vpn">VPN</span>
+                  <span class="monitor-pill-count" id="monitor-count-proxy">0</span>
+                </button>
+                <button type="button" class="monitor-filter-pill" data-mfilter="direct" onclick="setMonitorFilter('direct')">
+                  <span class="monitor-dot is-direct"></span>
+                  <span data-i18n="routing.monitor.filter_direct">Direct</span>
+                  <span class="monitor-pill-count" id="monitor-count-direct">0</span>
+                </button>
+                <button type="button" class="monitor-filter-pill" data-mfilter="block" onclick="setMonitorFilter('block')">
+                  <span class="monitor-dot is-block"></span>
+                  <span data-i18n="routing.monitor.filter_blocked">Blocked</span>
+                  <span class="monitor-pill-count" id="monitor-count-block">0</span>
+                </button>
+              </div>
+              <div class="monitor-actions">
+                <span class="monitor-mode-chip" id="monitor-mode-chip">OFFLINE</span>
+                <button type="button" class="monitor-icon-btn" id="btn-monitor-pause" onclick="toggleMonitorPause()" title="Pause" data-i18n-title="routing.monitor.pause">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" id="monitor-pause-icon"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+                </button>
+                <button type="button" class="monitor-icon-btn danger" id="btn-monitor-clear" onclick="closeAllLiveConnections()" title="Close All Active Connections" data-i18n-title="routing.monitor.close_all">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="monitor-search-row">
+              <div class="monitor-search-wrap">
+                <svg class="monitor-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="text" id="txt-monitor-search" class="fancy-input monitor-search-input" placeholder="Filter by app, domain, IP, or rule..." data-i18n-placeholder="routing.monitor.search_placeholder" spellcheck="false" autocomplete="off">
+              </div>
+              <div class="monitor-totals" id="monitor-totals">
+                <span class="monitor-total-item"><span class="monitor-arrow down">↓</span><span id="monitor-total-dl">0 B</span></span>
+                <span class="monitor-total-item"><span class="monitor-arrow up">↑</span><span id="monitor-total-ul">0 B</span></span>
+              </div>
+            </div>
+
+            <div class="monitor-list" id="monitor-connections-list"></div>
+          </div>
+
           <!-- Block rules are no longer offered in the UI, but rules saved before that
           change still have to be reachable. Rendered quietly under the two lists. -->
           <div class="routing-section routing-section-block" id="routing-section-block" style="display: none;">
@@ -509,6 +561,81 @@
           <span class="setting-desc" data-i18n="settings.live_ping.desc">Show real-time ping</span>
         </div>
         <label class="toggle-switch"><input type="checkbox" id="toggle-live-ping" checked><span class="toggle-slider"></span></label>
+      </div>
+    </div>
+
+    <!-- True VPN Wi-Fi Personal Hotspot (Option 5) -->
+    <div class="settings-group">
+      <h3 class="settings-group-title" data-i18n="settings.group.hotspot">VPN Wi-Fi Hotspot</h3>
+      <div class="hotspot-card" id="hotspot-card">
+        <div class="hotspot-main">
+          <div class="hotspot-head">
+            <div class="hotspot-head-info">
+              <div class="hotspot-status-row">
+                <span class="hotspot-status-dot" id="hotspot-status-dot"></span>
+                <span class="hotspot-title" data-i18n="hotspot.title">Share VPN over Wi-Fi</span>
+                <span class="hotspot-badge" id="hotspot-status-badge" data-i18n="hotspot.status.off">Off</span>
+              </div>
+              <span class="hotspot-desc" data-i18n="hotspot.desc">Create a personal Wi-Fi hotspot routed directly through Vxray TUN — phones, consoles, and TVs connect with zero proxy setup.</span>
+            </div>
+            <button type="button" class="hotspot-power-btn" id="btn-hotspot-toggle" onclick="toggleVpnHotspot()">
+              <span id="hotspot-toggle-label" data-i18n="hotspot.start">Start Hotspot</span>
+            </button>
+          </div>
+
+          <div class="hotspot-req-banner" id="hotspot-req-banner" style="display:none;">
+            <span class="hotspot-req-text" id="hotspot-req-text"></span>
+            <button type="button" class="hotspot-req-btn" id="btn-hotspot-req-action" style="display:none;"></button>
+          </div>
+
+          <div class="hotspot-fields">
+            <div class="hotspot-field">
+              <label class="hotspot-field-label" for="input-hotspot-ssid" data-i18n="hotspot.ssid_label">Wi-Fi Name (SSID)</label>
+              <input type="text" id="input-hotspot-ssid" class="setting-input hotspot-input" maxlength="32" value="Vxray-VPN" placeholder="Vxray-VPN" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="hotspot-field">
+              <label class="hotspot-field-label" for="input-hotspot-pass" data-i18n="hotspot.pass_label">Password (WPA2)</label>
+              <div class="hotspot-pass-wrap">
+                <input type="password" id="input-hotspot-pass" class="setting-input hotspot-input" minlength="8" maxlength="63" value="Vxray2026!" placeholder="Min. 8 characters" spellcheck="false" autocomplete="off">
+                <button type="button" class="hotspot-eye-btn" id="btn-hotspot-eye" onclick="toggleHotspotPassVisibility()" title="Show/Hide Password">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hotspot-footer">
+            <span class="hotspot-meta" id="hotspot-meta" data-i18n="hotspot.meta_hint">Requires Admin + Connected TUN Mode</span>
+            <span class="hotspot-feedback" id="hotspot-feedback"></span>
+          </div>
+        </div>
+
+        <div class="hotspot-qr-col">
+          <div class="hotspot-qr-frame" id="hotspot-qr-box" aria-label="Wi-Fi QR Code"></div>
+          <span class="hotspot-qr-caption" data-i18n="hotspot.qr_caption">Scan to join Wi-Fi</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- One-Click Backup & Restore Config (Option 6) -->
+    <div class="settings-group">
+      <h3 class="settings-group-title" data-i18n="settings.group.backup">Backup &amp; Restore</h3>
+      <div class="backup-card">
+        <div class="backup-info">
+          <span class="setting-name" data-i18n="backup.title">Configuration Archive (.vxray)</span>
+          <span class="setting-desc" data-i18n="backup.desc">Save or restore all subscriptions, servers, routing rules, DNS, theme, layout, and preferences in one file.</span>
+        </div>
+        <div class="backup-actions">
+          <button type="button" class="backup-btn primary" id="btn-export-backup" onclick="handleExportBackup()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span data-i18n="backup.export">Export Backup</span>
+          </button>
+          <button type="button" class="backup-btn" id="btn-import-backup" onclick="handleImportBackup()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+            <span data-i18n="backup.import">Restore Backup</span>
+          </button>
+        </div>
+        <div class="backup-feedback" id="backup-feedback" style="display:none;"></div>
       </div>
     </div>
   </div>

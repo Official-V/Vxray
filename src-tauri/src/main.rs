@@ -135,6 +135,8 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 fn quit_app_cleanly(app: &tauri::AppHandle) {
     hide_tray_popup(app, false);
+    // Cleanly tear down managed VPN Wi-Fi Hotspot & ICS BEFORE killing the Wintun TUN adapter.
+    crate::core::hotspot::stop_if_active_sync();
     {
         let settings_state = app.state::<Mutex<SettingsManager>>();
         if let Ok(s) = settings_state.lock() {
@@ -1029,6 +1031,15 @@ fn main() {
             commands::xray_configs_to_links,
             commands::revive_tun,
             commands::test_all_tcp_ping,
+            commands::get_live_connections,
+            commands::close_live_connection,
+            commands::close_all_live_connections,
+            commands::export_config_backup,
+            commands::import_config_backup,
+            commands::get_hotspot_status,
+            commands::save_hotspot_config,
+            commands::start_vpn_hotspot,
+            commands::stop_vpn_hotspot,
             crate::core::update::check_for_updates,
             crate::core::update::get_release_notes,
             crate::core::update::download_update,

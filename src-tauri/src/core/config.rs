@@ -3359,8 +3359,13 @@ pub fn generate_tun_config(
     }
 
     // Build route_exclude_address: must include loopback (127.0.0.0/8) so that
-    // strict_route WFP filters don't intercept the SOCKS connection to the local main core.
-    let exclude_addrs = vec!["127.0.0.0/8".to_string()];
+    // strict_route WFP filters don't intercept the SOCKS connection to the local main core,
+    // plus Windows ICS Mobile Hotspot subnet (192.168.137.0/24) so Wi-Fi clients' DHCP/DNS
+    // gateway traffic to 192.168.137.1 stays reachable when VPN Hotspot is active.
+    let exclude_addrs = vec![
+        "127.0.0.0/8".to_string(),
+        "192.168.137.0/24".to_string(),
+    ];
 
     let inbounds = vec![json!({
         "type": "tun",
@@ -3432,6 +3437,11 @@ pub fn generate_tun_config(
         "log": {
             "level": "warn",
             "timestamp": true
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": "127.0.0.1:9091"
+            }
         },
         "dns": {
             "servers": [

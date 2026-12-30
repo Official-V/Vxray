@@ -230,6 +230,14 @@ function updateSmartDash(state, pingMs = null) {
   _lastDashState = state;
   _lastDashPing = (state === 'offline' || state === 'online') ? null : pingMs;
   if (typeof refreshSpeedTestRouteUi === 'function') refreshSpeedTestRouteUi();
+  if (prevState !== state && (state === 'connected' || state === 'online' || state === 'offline')) {
+    const onSettingsGeneral =
+      document.getElementById('page-settings')?.classList.contains('active') &&
+      document.getElementById('settings-general')?.classList.contains('active');
+    if (onSettingsGeneral && typeof refreshHotspotStatus === 'function') {
+      setTimeout(() => refreshHotspotStatus(false), 350);
+    }
+  }
 
   const dash = document.getElementById('lcd-network');
   const capsule = document.getElementById('lcd-capsule');
@@ -611,6 +619,16 @@ function switchTab(index) {
 
   if (index === 1) {
     refreshSubscriptions();
+  }
+  if (index === 2 && currentRoutingTab === 'monitor') {
+    startLiveMonitorPolling();
+  } else {
+    stopLiveMonitorPolling();
+  }
+  if (index === 3) {
+    refreshHotspotStatus(false);
+  } else {
+    stopHotspotPolling();
   }
   if (index === 4) {
     initSpeedTestDial();
@@ -3832,6 +3850,11 @@ function switchSettingsTab(tabId) {
   // The support tab's content is fetched on first open rather than at startup: probing
   // the cores for their versions and hitting GitHub belong on demand, not on launch.
   if (tabId === 'support') onSupportTabOpen();
+  if (tabId === 'general') {
+    refreshHotspotStatus(false);
+  } else {
+    stopHotspotPolling();
+  }
 }
 
 // ===== App & Support: update center =====
@@ -4765,7 +4788,10 @@ function copySystemInfo() {
 // which is showing. The Proxy-Only toggle remains the single thing that changes routing.
 // Buttons are matched on data-rtab rather than their label, because the label is
 // translated and would break matching in any non-English language.
+let currentRoutingTab = 'bypass';
+
 function switchRoutingTab(tabId) {
+  currentRoutingTab = tabId;
   document.querySelectorAll('.routing-tab-btn').forEach(btn => btn.classList.remove('active'));
   document.querySelectorAll('.routing-pane').forEach(pane => pane.classList.remove('active'));
   document.querySelectorAll('.routing-tab-btn').forEach(btn => {
@@ -4773,15 +4799,23 @@ function switchRoutingTab(tabId) {
   });
   const pane = document.getElementById('routing-pane-' + tabId);
   if (pane) pane.classList.add('active');
-  // A sub-pane only displays while it holds `active`, and switching sub-tabs takes that class
-  // off the half being left. Without restoring the mode's remembered half here, the pane would
-  // come up empty -- the app list a user had just filled in would look like it had vanished,
-  // and would only come back after clicking the sub-tab they were already on.
-  switchRoutingSubTab(tabId, routingSubTab[tabId] || 'domains');
+
+  if (tabId === 'monitor') {
+    startLiveMonitorPolling();
+  } else {
+    stopLiveMonitorPolling();
+    // A sub-pane only displays while it holds `active`, and switching sub-tabs takes that class
+    // off the half being left. Without restoring the mode's remembered half here, the pane would
+    // come up empty -- the app list a user had just filled in would look like it had vanished,
+    // and would only come back after clicking the sub-tab they were already on.
+    switchRoutingSubTab(tabId, routingSubTab[tabId] || 'domains');
+  }
   // Each mode describes itself; the paragraph above the tabs follows the selection.
   const desc = document.getElementById('routing-mode-desc');
   if (desc) {
-    const key = tabId === 'proxy' ? 'routing.mode.proxy_only.desc' : 'routing.mode.bypass.desc';
+    const key = tabId === 'monitor'
+      ? 'routing.monitor.desc'
+      : (tabId === 'proxy' ? 'routing.mode.proxy_only.desc' : 'routing.mode.bypass.desc');
     desc.dataset.i18n = key;
     desc.textContent = t(key);
     desc.dir = 'auto';
@@ -7048,6 +7082,10 @@ window.addEventListener('vxray-language-changed', () => {
   renderDownloadCenter();
   refreshSpeedTestRouteUi();
   if (systemInfoLoaded) renderSystemInfo();
+  renderLiveMonitorList();
+  renderHotspotState();
+  setBackupFeedback('', false);
+  setHotspotFeedback('', false);
 });
 
 // ===== Help System =====
@@ -7725,6 +7763,595 @@ async function startSpeedTest() {
     }
   }
 }
+
+// ============================================================================
+// Live Connection Monitor (Option 7 — Per-App & Per-Domain Inspector)
+// ============================================================================
+let liveMonitorInterval = null;
+let liveMonitorInFlight = false;
+let liveMonitorPaused = false;
+let liveMonitorFilter = 'all'; // 'all' | 'proxy' | 'direct' | 'block'
+let liveMonitorSnapshot = null;
+
+function formatMonitorBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10 * 1024 ? 1 : 0) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
+function escapeMonitorHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function startLiveMonitorPolling() {
+  if (liveMonitorInterval) clearInterval(liveMonitorInterval);
+  pollLiveConnections();
+  liveMonitorInterval = setInterval(() => {
+    const routingOpen = document.getElementById('page-routing')?.classList.contains('active');
+    if (!routingOpen || currentRoutingTab !== 'monitor') {
+      stopLiveMonitorPolling();
+      return;
+    }
+    if (!liveMonitorPaused) pollLiveConnections();
+  }, 1500);
+}
+
+function stopLiveMonitorPolling() {
+  if (liveMonitorInterval) {
+    clearInterval(liveMonitorInterval);
+    liveMonitorInterval = null;
+  }
+}
+
+async function pollLiveConnections() {
+  if (liveMonitorInFlight) return;
+  liveMonitorInFlight = true;
+  try {
+    const snap = await invoke('get_live_connections');
+    liveMonitorSnapshot = snap || null;
+    renderLiveMonitorList();
+  } catch (e) {
+    console.error('Live monitor poll error:', e);
+  } finally {
+    liveMonitorInFlight = false;
+  }
+}
+
+function setMonitorFilter(filter) {
+  liveMonitorFilter = filter;
+  document.querySelectorAll('.monitor-filter-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-mfilter') === filter);
+  });
+  renderLiveMonitorList();
+}
+
+function toggleMonitorPause() {
+  liveMonitorPaused = !liveMonitorPaused;
+  const btn = document.getElementById('btn-monitor-pause');
+  const icon = document.getElementById('monitor-pause-icon');
+  if (btn) {
+    btn.classList.toggle('is-paused', liveMonitorPaused);
+    btn.title = t(liveMonitorPaused ? 'routing.monitor.resume' : 'routing.monitor.pause');
+  }
+  if (icon) {
+    icon.innerHTML = liveMonitorPaused
+      ? '<polygon points="6 4 20 12 6 20 6 4"></polygon>'
+      : '<rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect>';
+  }
+  renderLiveMonitorList();
+  if (!liveMonitorPaused) pollLiveConnections();
+}
+
+function renderLiveMonitorList() {
+  const listEl = document.getElementById('monitor-connections-list');
+  const chip = document.getElementById('monitor-mode-chip');
+  const dot = document.getElementById('monitor-tab-dot');
+  const dlEl = document.getElementById('monitor-total-dl');
+  const ulEl = document.getElementById('monitor-total-ul');
+  const snap = liveMonitorSnapshot;
+
+  const setCount = (id, n) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(n || 0);
+  };
+
+  if (!snap || !snap.connected) {
+    setCount('monitor-count-all', 0);
+    setCount('monitor-count-proxy', 0);
+    setCount('monitor-count-direct', 0);
+    setCount('monitor-count-block', 0);
+    if (dlEl) dlEl.textContent = '0 B';
+    if (ulEl) ulEl.textContent = '0 B';
+    if (dot) dot.classList.remove('is-live');
+    if (chip) {
+      chip.textContent = t('routing.monitor.mode_offline');
+      chip.className = 'monitor-mode-chip';
+    }
+    if (listEl) {
+      listEl.innerHTML = `
+        <div class="monitor-empty">
+          <div class="monitor-empty-title">${escapeMonitorHtml(t('routing.monitor.offline_title'))}</div>
+          <div class="monitor-empty-desc">${escapeMonitorHtml(t('routing.monitor.offline_desc'))}</div>
+        </div>`;
+    }
+    return;
+  }
+
+  setCount('monitor-count-all', snap.active_count);
+  setCount('monitor-count-proxy', snap.proxy_count);
+  setCount('monitor-count-direct', snap.direct_count);
+  setCount('monitor-count-block', snap.block_count);
+  if (dlEl) dlEl.textContent = formatMonitorBytes(snap.download_total);
+  if (ulEl) ulEl.textContent = formatMonitorBytes(snap.upload_total);
+  if (dot) dot.classList.toggle('is-live', !liveMonitorPaused);
+
+  if (chip) {
+    if (liveMonitorPaused) {
+      chip.textContent = t('routing.monitor.mode_paused');
+      chip.className = 'monitor-mode-chip is-paused';
+    } else if (snap.mode === 'tun') {
+      chip.textContent = t('routing.monitor.mode_tun');
+      chip.className = 'monitor-mode-chip is-live';
+    } else {
+      chip.textContent = t('routing.monitor.mode_proxy');
+      chip.className = 'monitor-mode-chip is-live';
+    }
+  }
+
+  if (!listEl) return;
+  const query = (document.getElementById('txt-monitor-search')?.value || '').trim().toLowerCase();
+  const rows = (snap.connections || []).filter(item => {
+    if (liveMonitorFilter !== 'all' && item.route !== liveMonitorFilter) return false;
+    if (!query) return true;
+    return (
+      (item.host || '').toLowerCase().includes(query) ||
+      (item.dst_ip || '').toLowerCase().includes(query) ||
+      (item.process || '').toLowerCase().includes(query) ||
+      (item.rule || '').toLowerCase().includes(query)
+    );
+  });
+
+  if (rows.length === 0) {
+    const msgKey = (snap.connections && snap.connections.length > 0)
+      ? 'routing.monitor.empty_filtered'
+      : 'routing.monitor.empty_active';
+    listEl.innerHTML = `<div class="monitor-empty"><div class="monitor-empty-desc">${escapeMonitorHtml(t(msgKey))}</div></div>`;
+    return;
+  }
+
+  const labelProxy = t('routing.monitor.filter_vpn');
+  const labelDirect = t('routing.monitor.filter_direct');
+  const labelBlock = t('routing.monitor.filter_blocked');
+  const quickBypass = t('routing.monitor.quick_bypass');
+  const quickProxy = t('routing.monitor.quick_proxy');
+  const closeTitle = t('routing.monitor.close_one');
+
+  listEl.innerHTML = rows.map(item => {
+    const routeLabel = item.route === 'direct' ? labelDirect : (item.route === 'block' ? labelBlock : labelProxy);
+    const portSuffix = item.dst_port ? `<span class="monitor-port">:${escapeMonitorHtml(item.dst_port)}</span>` : '';
+    const procHtml = item.process
+      ? `<span class="monitor-proc" title="${escapeMonitorHtml(item.process_path || item.process)}">${escapeMonitorHtml(item.process)}</span>`
+      : '';
+    const ruleHtml = item.rule
+      ? `<span class="monitor-rule" title="${escapeMonitorHtml(item.rule)}">${escapeMonitorHtml(item.rule)}</span>`
+      : '';
+    const quickAction = item.route === 'proxy'
+      ? `<button type="button" class="monitor-quick-btn" data-maction="direct" data-mhost="${escapeMonitorHtml(item.host)}">${escapeMonitorHtml(quickBypass)}</button>`
+      : (item.route === 'direct'
+        ? `<button type="button" class="monitor-quick-btn" data-maction="proxy" data-mhost="${escapeMonitorHtml(item.host)}">${escapeMonitorHtml(quickProxy)}</button>`
+        : '');
+
+    return `
+      <div class="monitor-row">
+        <span class="monitor-route-pill ${escapeMonitorHtml(item.route)}">${escapeMonitorHtml(routeLabel)}</span>
+        <div class="monitor-col-main">
+          <div class="monitor-host-line">
+            <span class="monitor-host" title="${escapeMonitorHtml(item.host)}">${escapeMonitorHtml(item.host)}${portSuffix}</span>
+            <span class="monitor-proto">${escapeMonitorHtml(item.network || 'TCP')}</span>
+          </div>
+          <div class="monitor-meta-line">${procHtml}${ruleHtml}</div>
+        </div>
+        <div class="monitor-traffic">
+          <span>↓ ${formatMonitorBytes(item.download)}</span>
+          <span class="monitor-traffic-up">↑ ${formatMonitorBytes(item.upload)}</span>
+        </div>
+        <div class="monitor-row-actions">
+          ${quickAction}
+          <button type="button" class="monitor-kill-btn" data-mkill="${escapeMonitorHtml(item.id)}" title="${escapeMonitorHtml(closeTitle)}">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function closeAllLiveConnections() {
+  try {
+    await invoke('close_all_live_connections');
+    setTimeout(pollLiveConnections, 250);
+  } catch (e) {
+    console.error('Failed to close all connections:', e);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const searchEl = document.getElementById('txt-monitor-search');
+  if (searchEl) {
+    searchEl.addEventListener('input', () => renderLiveMonitorList());
+  }
+  const listEl = document.getElementById('monitor-connections-list');
+  if (listEl) {
+    listEl.addEventListener('click', async (e) => {
+      const killBtn = e.target.closest('.monitor-kill-btn');
+      if (killBtn) {
+        const id = killBtn.getAttribute('data-mkill');
+        if (id) {
+          try {
+            await invoke('close_live_connection', { id });
+            setTimeout(pollLiveConnections, 200);
+          } catch (_) {}
+        }
+        return;
+      }
+      const quickBtn = e.target.closest('.monitor-quick-btn');
+      if (quickBtn) {
+        const action = quickBtn.getAttribute('data-maction');
+        const host = cleanRoutingPattern(quickBtn.getAttribute('data-mhost') || '');
+        if (!host) return;
+        const rule = {
+          id: 'rule_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+          pattern: host,
+          action: action === 'proxy' ? 'proxy' : 'direct',
+          kind: 'domain',
+          enabled: true,
+        };
+        try {
+          const reloaded = await invoke('add_routing_rule', { rule });
+          log(t('routing.monitor.rule_added', null, { target: host }));
+          refreshRoutingRules();
+          if (!reloaded && window.restartConnectionIfActive) window.restartConnectionIfActive();
+        } catch (err) {
+          console.error('Quick routing rule failed:', err);
+        }
+      }
+    });
+  }
+});
+
+// ============================================================================
+// True VPN Wi-Fi Personal Hotspot (Option 5)
+// ============================================================================
+let hotspotStatus = null;
+let hotspotBusy = false;
+let hotspotPollInterval = null;
+let hotspotInputsDirty = false;
+
+function stopHotspotPolling() {
+  if (hotspotPollInterval) {
+    clearInterval(hotspotPollInterval);
+    hotspotPollInterval = null;
+  }
+}
+
+function scheduleHotspotPollingIfActive() {
+  stopHotspotPolling();
+  const onSettingsGeneral =
+    document.getElementById('page-settings')?.classList.contains('active') &&
+    document.getElementById('settings-general')?.classList.contains('active');
+  if (onSettingsGeneral && hotspotStatus && hotspotStatus.active) {
+    hotspotPollInterval = setInterval(() => {
+      const stillOpen =
+        document.getElementById('page-settings')?.classList.contains('active') &&
+        document.getElementById('settings-general')?.classList.contains('active');
+      if (!stillOpen || !hotspotStatus || !hotspotStatus.active) {
+        stopHotspotPolling();
+        return;
+      }
+      refreshHotspotStatus(false);
+    }, 5000);
+  }
+}
+
+async function refreshHotspotStatus(forceFillInputs = false) {
+  try {
+    const st = await invoke('get_hotspot_status');
+    hotspotStatus = st || null;
+    if (st && (forceFillInputs || !hotspotInputsDirty)) {
+      const ssidEl = document.getElementById('input-hotspot-ssid');
+      const passEl = document.getElementById('input-hotspot-pass');
+      if (ssidEl && st.ssid) ssidEl.value = st.ssid;
+      if (passEl && st.password) passEl.value = st.password;
+      hotspotInputsDirty = false;
+    }
+    renderHotspotState();
+    scheduleHotspotPollingIfActive();
+  } catch (e) {
+    console.error('Failed to query hotspot status:', e);
+  }
+}
+
+function renderHotspotState() {
+  const st = hotspotStatus;
+  const card = document.getElementById('hotspot-card');
+  const badge = document.getElementById('hotspot-status-badge');
+  const btn = document.getElementById('btn-hotspot-toggle');
+  const btnLabel = document.getElementById('hotspot-toggle-label');
+  const banner = document.getElementById('hotspot-req-banner');
+  const reqText = document.getElementById('hotspot-req-text');
+  const reqAction = document.getElementById('btn-hotspot-req-action');
+  const meta = document.getElementById('hotspot-meta');
+  const qrBox = document.getElementById('hotspot-qr-box');
+
+  if (!card || !st) return;
+
+  const isActive = !!st.active;
+  card.classList.toggle('is-live', isActive);
+
+  if (qrBox && st.qr_svg) {
+    qrBox.innerHTML = st.qr_svg;
+  }
+
+  if (badge) {
+    if (isActive) {
+      badge.textContent = st.client_count > 0
+        ? t('hotspot.status.clients', null, { count: st.client_count, n: st.client_count })
+        : t('hotspot.status.active');
+    } else {
+      badge.textContent = t('hotspot.status.off');
+    }
+  }
+
+  if (meta) {
+    meta.textContent = isActive ? t('hotspot.meta_live') : t('hotspot.meta_hint');
+  }
+
+  if (btn && btnLabel) {
+    btn.classList.toggle('is-stop', isActive);
+    if (hotspotBusy) {
+      btn.disabled = true;
+      btnLabel.textContent = t(isActive ? 'hotspot.stopping' : 'hotspot.starting');
+    } else {
+      btnLabel.textContent = t(isActive ? 'hotspot.stop' : 'hotspot.start');
+      btn.disabled = !isActive && (!st.supported || !st.is_admin || !st.vpn_connected || !st.tun_active);
+    }
+  }
+
+  if (banner && reqText && reqAction) {
+    banner.classList.remove('is-error');
+    reqAction.style.display = 'none';
+    reqAction.onclick = null;
+
+    if (!st.supported && st.error) {
+      banner.style.display = 'flex';
+      banner.classList.add('is-error');
+      reqText.textContent = st.error;
+    } else if (!isActive && !st.is_admin) {
+      banner.style.display = 'flex';
+      reqText.textContent = t('hotspot.req_admin');
+      reqAction.style.display = '';
+      reqAction.textContent = t('hotspot.action_admin');
+      reqAction.onclick = () => {
+        invoke('restart_as_admin').catch(e => setHotspotFeedback(String(e), true));
+      };
+    } else if (!isActive && !st.vpn_connected) {
+      banner.style.display = 'flex';
+      reqText.textContent = t('hotspot.req_connect');
+    } else if (!isActive && !st.tun_active) {
+      banner.style.display = 'flex';
+      reqText.textContent = t('hotspot.req_tun');
+      reqAction.style.display = '';
+      reqAction.textContent = t('hotspot.action_tun');
+      reqAction.onclick = () => {
+        const tunEl = document.getElementById('tun-toggle');
+        if (tunEl && !tunEl.checked) {
+          if (typeof toggleTunUI === 'function') {
+            toggleTunUI();
+          } else {
+            tunEl.checked = true;
+            tunEl.dispatchEvent(new Event('change'));
+          }
+          setTimeout(() => refreshHotspotStatus(false), 1800);
+        }
+      };
+    } else {
+      banner.style.display = 'none';
+    }
+  }
+}
+
+function setHotspotFeedback(msg, isError = false) {
+  const el = document.getElementById('hotspot-feedback');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.classList.toggle('is-error', !!isError);
+  if (msg && !isError) {
+    setTimeout(() => {
+      if (el.textContent === msg) el.textContent = '';
+    }, 3200);
+  }
+}
+
+async function saveHotspotCredentialsSilent() {
+  const ssid = (document.getElementById('input-hotspot-ssid')?.value || '').trim();
+  const password = document.getElementById('input-hotspot-pass')?.value || '';
+  if (!ssid || password.length < 8) return;
+  try {
+    const res = await invoke('save_hotspot_config', { ssid, password });
+    hotspotInputsDirty = false;
+    if (res && res.qr_svg) {
+      const qrBox = document.getElementById('hotspot-qr-box');
+      if (qrBox) qrBox.innerHTML = res.qr_svg;
+      if (hotspotStatus) {
+        hotspotStatus.ssid = res.ssid;
+        hotspotStatus.password = res.password;
+        hotspotStatus.qr_svg = res.qr_svg;
+      }
+    }
+    setHotspotFeedback(t('hotspot.saved'), false);
+  } catch (e) {
+    setHotspotFeedback(String(e), true);
+  }
+}
+
+async function toggleVpnHotspot() {
+  if (hotspotBusy) return;
+  const currentlyActive = !!(hotspotStatus && hotspotStatus.active);
+  hotspotBusy = true;
+  setHotspotFeedback('', false);
+  renderHotspotState();
+
+  try {
+    if (currentlyActive) {
+      hotspotStatus = await invoke('stop_vpn_hotspot');
+      setHotspotFeedback(t('hotspot.stopped_msg'), false);
+    } else {
+      const ssid = (document.getElementById('input-hotspot-ssid')?.value || '').trim();
+      const password = document.getElementById('input-hotspot-pass')?.value || '';
+      hotspotStatus = await invoke('start_vpn_hotspot', { ssid, password });
+      hotspotInputsDirty = false;
+      setHotspotFeedback(t('hotspot.started_msg'), false);
+    }
+  } catch (e) {
+    setHotspotFeedback(String(e), true);
+    await refreshHotspotStatus(false);
+  } finally {
+    hotspotBusy = false;
+    renderHotspotState();
+    scheduleHotspotPollingIfActive();
+  }
+}
+
+function toggleHotspotPassVisibility() {
+  const passEl = document.getElementById('input-hotspot-pass');
+  if (!passEl) return;
+  passEl.type = passEl.type === 'password' ? 'text' : 'password';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  ['input-hotspot-ssid', 'input-hotspot-pass'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => { hotspotInputsDirty = true; });
+    el.addEventListener('change', () => { saveHotspotCredentialsSilent(); });
+  });
+});
+
+// ============================================================================
+// One-Click Backup & Restore Config (Option 6)
+// ============================================================================
+function setBackupFeedback(msg, isError = false) {
+  const el = document.getElementById('backup-feedback');
+  if (!el) return;
+  if (!msg) {
+    el.style.display = 'none';
+    el.textContent = '';
+    return;
+  }
+  el.textContent = msg;
+  el.classList.toggle('is-error', !!isError);
+  el.style.display = 'block';
+}
+
+async function handleExportBackup() {
+  const btn = document.getElementById('btn-export-backup');
+  const label = btn ? btn.querySelector('span') : null;
+  if (btn) btn.disabled = true;
+  if (label) label.textContent = t('backup.exporting');
+  setBackupFeedback('', false);
+  try {
+    const res = await invoke('export_config_backup');
+    if (res && !res.cancelled) {
+      setBackupFeedback(
+        t('backup.exported_ok', null, {
+          servers: res.servers_count,
+          subs: res.subscriptions_count,
+          rules: res.rules_count,
+        }),
+        false
+      );
+    }
+  } catch (e) {
+    setBackupFeedback(String(e), true);
+  } finally {
+    if (btn) btn.disabled = false;
+    if (label) label.textContent = t('backup.export');
+  }
+}
+
+async function handleImportBackup() {
+  const btn = document.getElementById('btn-import-backup');
+  const label = btn ? btn.querySelector('span') : null;
+  if (btn) btn.disabled = true;
+  if (label) label.textContent = t('backup.importing');
+  setBackupFeedback('', false);
+  try {
+    const res = await invoke('import_config_backup');
+    if (res && !res.cancelled) {
+      // Apply restored theme, server layout, and language immediately
+      if (res.theme) applyTheme(res.theme);
+      if (res.server_layout) applyServerLayout(res.server_layout);
+      if (res.language) {
+        applyLanguage(res.language);
+        const langSelectEl = document.getElementById('select-language');
+        const sel = document.getElementById('language-dropdown-selected');
+        const dd = document.getElementById('language-dropdown');
+        if (langSelectEl) langSelectEl.value = res.language;
+        if (dd && sel) {
+          dd.querySelectorAll('.custom-dropdown-option').forEach(o => {
+            const on = o.getAttribute('data-value') === res.language;
+            o.classList.toggle('active', on);
+            if (on) sel.textContent = o.textContent.trim();
+          });
+        }
+      }
+
+      // Reload all persisted state across every view
+      await Promise.allSettled([
+        loadSettingsValues(),
+        refreshServerList(),
+        refreshSubscriptions(),
+        refreshRoutingRules(),
+        refreshHotspotStatus(true),
+      ]);
+
+      setBackupFeedback(
+        t('backup.restored_ok', null, {
+          servers: res.servers_count,
+          subs: res.subscriptions_count,
+          rules: res.rules_count,
+        }),
+        false
+      );
+
+      if (window.restartConnectionIfActive) {
+        window.restartConnectionIfActive();
+      }
+    }
+  } catch (e) {
+    setBackupFeedback(String(e), true);
+  } finally {
+    if (btn) btn.disabled = false;
+    if (label) label.textContent = t('backup.import');
+  }
+}
+
+window.setMonitorFilter = setMonitorFilter;
+window.toggleMonitorPause = toggleMonitorPause;
+window.closeAllLiveConnections = closeAllLiveConnections;
+window.toggleVpnHotspot = toggleVpnHotspot;
+window.toggleHotspotPassVisibility = toggleHotspotPassVisibility;
+window.handleExportBackup = handleExportBackup;
+window.handleImportBackup = handleImportBackup;
+window.refreshHotspotStatus = refreshHotspotStatus;
+
 
 
 

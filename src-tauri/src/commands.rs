@@ -1092,9 +1092,19 @@ pub async fn connect(
 
     // Await process termination on a blocking thread outside the lock to guarantee ports are free
     // This prevents "bind: Only one usage" port collisions across rapid connect/disconnect/tun toggles.
+    let hotspot_active_before_connect = crate::core::hotspot::is_managed_active();
     let _ = tokio::task::spawn_blocking(move || {
         let mut tun_killed = false;
         let mut core_killed = false;
+        if old_tun.is_some() && hotspot_active_before_connect {
+            if tun_mode {
+                // Unbind ICS before recreating the Wintun adapter (e.g. routing rules changed);
+                // we will re-attach ICS once the fresh Vxray TUN adapter comes back up.
+                crate::core::hotspot::unbind_ics_before_tun_restart_sync();
+            } else {
+                crate::core::hotspot::stop_if_active_sync();
+            }
+        }
         if let Some(mut p) = old_core {
             let _ = p.kill();
             let _ = p.wait();
@@ -1228,6 +1238,14 @@ pub async fn connect(
     // Flush pooled keep-alive sockets so live ping / IP probes immediately hit the new server
     reset_live_client();
 
+    // If a managed VPN Wi-Fi Hotspot was running and TUN was recreated (e.g. routing change),
+    // re-bind Windows ICS to the new Vxray Wintun adapter seamlessly in the background.
+    if spawned_fresh_tun && tun_mode && crate::core::hotspot::is_managed_active() {
+        tokio::task::spawn_blocking(|| {
+            let _ = crate::core::hotspot::rebind_ics_after_tun_restart_sync();
+        });
+    }
+
     // Final alive check (catches disconnect clicked while waiting)
     {
         let mut c = core.lock().unwrap();
@@ -1265,6 +1283,8 @@ pub async fn disconnect(
     };
 
     let _ = tokio::task::spawn_blocking(move || {
+        // Always cleanly tear down VPN Wi-Fi Hotspot & ICS BEFORE removing the Wintun adapter.
+        crate::core::hotspot::stop_if_active_sync();
         if let Some(mut p) = core_p {
             let _ = p.kill();
             let _ = p.wait();
@@ -2798,6 +2818,10 @@ pub async fn switch_tun_mode(
     // Await core/tracker and TUN termination on a blocking thread so the Wintun
     // adapter releases before we start a fresh TUN instance.
     let _ = tokio::task::spawn_blocking(move || {
+        if !tunMode {
+            // Turning TUN off while VPN Hotspot is active: cleanly stop ICS + Hotspot first.
+            crate::core::hotspot::stop_if_active_sync();
+        }
         if let Some(mut p) = old_core {
             let _ = p.kill();
             let _ = p.wait();
@@ -3387,6 +3411,554 @@ pub async fn test_all_tcp_ping(
     Ok(results)
 }
 
+// ============================================================================
+// Live Connection Monitor (Option 7 — Per-App & Per-Domain Traffic Inspector)
+// ============================================================================
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+pub struct LiveConnectionItem {
+    pub id: String,
+    pub process: String,
+    pub process_path: String,
+    pub host: String,
+    pub dst_ip: String,
+    pub dst_port: String,
+    pub network: String,
+    pub route: String, // "proxy" | "direct" | "block"
+    pub rule: String,
+    pub upload: u64,
+    pub download: u64,
+    pub start: String,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
+pub struct LiveConnectionsSnapshot {
+    pub connected: bool,
+    pub mode: String, // "tun" | "proxy" | "offline"
+    pub upload_total: u64,
+    pub download_total: u64,
+    pub active_count: usize,
+    pub proxy_count: usize,
+    pub direct_count: usize,
+    pub block_count: usize,
+    pub connections: Vec<LiveConnectionItem>,
+}
+
+fn clash_api_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_millis(1400))
+            .build()
+            .expect("clash api reqwest client")
+    })
+}
+
+fn classify_clash_chains(chains: &[String]) -> Option<&'static str> {
+    let mut saw_direct = false;
+    for raw in chains {
+        let c = raw.trim().to_ascii_lowercase();
+        if c == "dns-out" || c == "dns" {
+            return None;
+        }
+        if c.contains("block") || c.contains("reject") || c.contains("blackhole") {
+            return Some("block");
+        }
+        if c == "direct" || c == "freedom" || c.contains("direct") {
+            saw_direct = true;
+        }
+    }
+    if saw_direct {
+        Some("direct")
+    } else {
+        Some("proxy")
+    }
+}
+
+fn basename_from_process_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+pub(crate) fn parse_clash_connections_payload(
+    val: &serde_json::Value,
+    mode: &str,
+) -> LiveConnectionsSnapshot {
+    let upload_total = val.get("uploadTotal").and_then(|v| v.as_u64()).unwrap_or(0);
+    let download_total = val.get("downloadTotal").and_then(|v| v.as_u64()).unwrap_or(0);
+
+    let mut items = Vec::new();
+    let mut proxy_count = 0usize;
+    let mut direct_count = 0usize;
+    let mut block_count = 0usize;
+
+    if let Some(arr) = val.get("connections").and_then(|v| v.as_array()) {
+        for c in arr {
+            let chains: Vec<String> = c
+                .get("chains")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let Some(route) = classify_clash_chains(&chains) else {
+                continue;
+            };
+
+            let meta = c.get("metadata");
+            let dst_ip = meta
+                .and_then(|m| m.get("destinationIP"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let dst_port = meta
+                .and_then(|m| m.get("destinationPort"))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            let host_raw = meta
+                .and_then(|m| m.get("host"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            // Skip internal loopback plumbing (Clash API probes & local SOCKS hops)
+            if dst_ip == "127.0.0.1"
+                || dst_ip == "::1"
+                || host_raw.eq_ignore_ascii_case("localhost")
+            {
+                continue;
+            }
+
+            let process_path = meta
+                .and_then(|m| m.get("processPath"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let process_raw = meta
+                .and_then(|m| m.get("process"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let process = if !process_raw.is_empty() {
+                basename_from_process_path(&process_raw)
+            } else {
+                basename_from_process_path(&process_path)
+            };
+
+            // Hide Vxray's own core helper traffic so the inspector shows user apps & sites
+            let proc_lower = process.to_ascii_lowercase();
+            if matches!(
+                proc_lower.as_str(),
+                "xray.exe"
+                    | "sing-box.exe"
+                    | "stat-tracker.exe"
+                    | "vxray-tun.exe"
+                    | "vx-sing-box.exe"
+                    | "vx-xray.exe"
+                    | "vx-stat-tracker.exe"
+            ) {
+                continue;
+            }
+
+            let host = if !host_raw.is_empty() {
+                host_raw
+            } else {
+                dst_ip.clone()
+            };
+            if host.is_empty() {
+                continue;
+            }
+
+            let network = meta
+                .and_then(|m| m.get("network"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("tcp")
+                .to_ascii_uppercase();
+
+            let rule_name = c.get("rule").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let rule_payload = c
+                .get("rulePayload")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let rule = match (rule_name.is_empty(), rule_payload.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => rule_name.to_string(),
+                (true, false) => rule_payload.to_string(),
+                (false, false) => format!("{}: {}", rule_name, rule_payload),
+            };
+
+            let upload = c.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
+            let download = c.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
+            let id = c
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let start = c
+                .get("start")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            match route {
+                "proxy" => proxy_count += 1,
+                "direct" => direct_count += 1,
+                "block" => block_count += 1,
+                _ => {}
+            }
+
+            items.push(LiveConnectionItem {
+                id,
+                process,
+                process_path,
+                host,
+                dst_ip,
+                dst_port,
+                network,
+                route: route.to_string(),
+                rule,
+                upload,
+                download,
+                start,
+            });
+        }
+    }
+
+    // Most active traffic first, then newest start time
+    items.sort_by(|a, b| {
+        let ta = a.download.saturating_add(a.upload);
+        let tb = b.download.saturating_add(b.upload);
+        tb.cmp(&ta).then_with(|| b.start.cmp(&a.start))
+    });
+    let active_count = items.len();
+    items.truncate(250);
+
+    LiveConnectionsSnapshot {
+        connected: true,
+        mode: mode.to_string(),
+        upload_total,
+        download_total,
+        active_count,
+        proxy_count,
+        direct_count,
+        block_count,
+        connections: items,
+    }
+}
+
+#[tauri::command]
+pub async fn get_live_connections(
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+) -> Result<LiveConnectionsSnapshot, String> {
+    let (alive, tun_alive) = {
+        let mut c = core.lock().unwrap();
+        (c.is_alive(), c.is_tun_alive())
+    };
+
+    if !alive {
+        return Ok(LiveConnectionsSnapshot {
+            connected: false,
+            mode: "offline".to_string(),
+            upload_total: 0,
+            download_total: 0,
+            active_count: 0,
+            proxy_count: 0,
+            direct_count: 0,
+            block_count: 0,
+            connections: vec![],
+        });
+    }
+
+    let client = clash_api_client();
+    // In TUN mode, vxray-tun.exe on 9091 sees EVERY process_name, direct bypass, and VPN flow.
+    // Fall back to 9090 (main sing-box / Xray stat-tracker) if 9091 is still warming up.
+    let ports: &[u16] = if tun_alive { &[9091, 9090] } else { &[9090] };
+    for &port in ports {
+        let url = format!("http://127.0.0.1:{}/connections", port);
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    let mode = if port == 9091 { "tun" } else { "proxy" };
+                    return Ok(parse_clash_connections_payload(&val, mode));
+                }
+            }
+        }
+    }
+
+    Ok(LiveConnectionsSnapshot {
+        connected: true,
+        mode: if tun_alive { "tun" } else { "proxy" }.to_string(),
+        upload_total: 0,
+        download_total: 0,
+        active_count: 0,
+        proxy_count: 0,
+        direct_count: 0,
+        block_count: 0,
+        connections: vec![],
+    })
+}
+
+#[tauri::command]
+pub async fn close_live_connection(
+    id: String,
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+) -> Result<(), String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains("..") {
+        return Err("Invalid connection ID".to_string());
+    }
+    let (alive, tun_alive) = {
+        let mut c = core.lock().unwrap();
+        (c.is_alive(), c.is_tun_alive())
+    };
+    if !alive {
+        return Ok(());
+    }
+    let client = clash_api_client();
+    let ports: &[u16] = if tun_alive { &[9091, 9090] } else { &[9090] };
+    for &port in ports {
+        let url = format!(
+            "http://127.0.0.1:{}/connections/{}",
+            port,
+            urlencoding::encode(trimmed)
+        );
+        let _ = client.delete(&url).send().await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn close_all_live_connections(
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+) -> Result<(), String> {
+    let (alive, tun_alive) = {
+        let mut c = core.lock().unwrap();
+        (c.is_alive(), c.is_tun_alive())
+    };
+    if !alive {
+        return Ok(());
+    }
+    let client = clash_api_client();
+    let ports: &[u16] = if tun_alive { &[9091, 9090] } else { &[9090] };
+    for &port in ports {
+        let url = format!("http://127.0.0.1:{}/connections", port);
+        let _ = client.delete(&url).send().await;
+    }
+    Ok(())
+}
+
+// ============================================================================
+// One-Click Backup & Restore Config (Option 6)
+// ============================================================================
+
+#[tauri::command]
+pub async fn export_config_backup(
+    settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
+) -> Result<crate::core::backup::BackupResult, String> {
+    let snapshot = {
+        let s = settings.lock().unwrap();
+        s.settings.clone()
+    };
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let Some(dest) = crate::core::backup::pick_backup_save_path()? else {
+            return Ok(crate::core::backup::BackupResult {
+                cancelled: true,
+                path: String::new(),
+                servers_count: 0,
+                subscriptions_count: 0,
+                rules_count: 0,
+                theme: snapshot.ui.theme,
+                server_layout: snapshot.ui.server_layout,
+                language: snapshot.ui.language,
+                safety_backup_path: None,
+            });
+        };
+        crate::core::backup::export_to_path(&snapshot, &dest, &app_version)
+    })
+    .await
+    .map_err(|e| format!("Export task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn import_config_backup(
+    app: tauri::AppHandle,
+    settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
+) -> Result<crate::core::backup::BackupResult, String> {
+    let chosen = tokio::task::spawn_blocking(crate::core::backup::pick_backup_open_path)
+        .await
+        .map_err(|e| format!("Import picker failed: {}", e))??;
+
+    let Some(src) = chosen else {
+        let (theme, server_layout, language) = {
+            let s = settings.lock().unwrap();
+            (
+                s.settings.ui.theme.clone(),
+                s.settings.ui.server_layout.clone(),
+                s.settings.ui.language.clone(),
+            )
+        };
+        return Ok(crate::core::backup::BackupResult {
+            cancelled: true,
+            path: String::new(),
+            servers_count: 0,
+            subscriptions_count: 0,
+            rules_count: 0,
+            theme,
+            server_layout,
+            language,
+            safety_backup_path: None,
+        });
+    };
+
+    let result = {
+        let mut s = settings.lock().unwrap();
+        crate::core::backup::apply_backup_from_path(&mut s, &src)?
+    };
+    crate::core::theme_icons::apply_theme_icon(&app, &result.theme);
+    Ok(result)
+}
+
+// ============================================================================
+// True VPN Wi-Fi Personal Hotspot (Option 5)
+// ============================================================================
+
+#[tauri::command]
+pub async fn get_hotspot_status(
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+    settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
+) -> Result<crate::core::hotspot::HotspotStatus, String> {
+    let (ssid, password) = {
+        let s = settings.lock().unwrap();
+        (
+            s.settings.ui.hotspot_ssid.clone(),
+            s.settings.ui.hotspot_password.clone(),
+        )
+    };
+    let (vpn_connected, tun_active) = {
+        let mut c = core.lock().unwrap();
+        (c.is_alive(), c.is_tun_alive())
+    };
+    let is_admin = crate::core::manager::CoreManager::is_admin();
+
+    tokio::task::spawn_blocking(move || {
+        crate::core::hotspot::get_status(ssid, password, is_admin, vpn_connected, tun_active)
+    })
+    .await
+    .map_err(|e| format!("Hotspot status check failed: {}", e))
+}
+
+#[tauri::command]
+pub fn save_hotspot_config(
+    ssid: String,
+    password: String,
+    settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
+) -> Result<serde_json::Value, String> {
+    let (clean_ssid, clean_pass) =
+        crate::core::hotspot::validate_hotspot_credentials(&ssid, &password)?;
+    {
+        let mut s = settings.lock().unwrap();
+        s.settings.ui.hotspot_ssid = clean_ssid.clone();
+        s.settings.ui.hotspot_password = clean_pass.clone();
+        s.save()?;
+    }
+    let qr_payload = crate::core::hotspot::build_wifi_qr_payload(&clean_ssid, &clean_pass);
+    let qr_svg = crate::core::hotspot::render_wifi_qr_svg(&qr_payload).unwrap_or_default();
+    Ok(json!({
+        "ssid": clean_ssid,
+        "password": clean_pass,
+        "qr_payload": qr_payload,
+        "qr_svg": qr_svg
+    }))
+}
+
+#[tauri::command]
+pub async fn start_vpn_hotspot(
+    ssid: String,
+    password: String,
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+    settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
+) -> Result<crate::core::hotspot::HotspotStatus, String> {
+    let (clean_ssid, clean_pass) =
+        crate::core::hotspot::validate_hotspot_credentials(&ssid, &password)?;
+    {
+        let mut s = settings.lock().unwrap();
+        s.settings.ui.hotspot_ssid = clean_ssid.clone();
+        s.settings.ui.hotspot_password = clean_pass.clone();
+        let _ = s.save();
+    }
+    let (vpn_connected, tun_active) = {
+        let mut c = core.lock().unwrap();
+        (c.is_alive(), c.is_tun_alive())
+    };
+    let is_admin = crate::core::manager::CoreManager::is_admin();
+
+    tokio::task::spawn_blocking(move || {
+        crate::core::hotspot::start_vpn_hotspot(
+            &clean_ssid,
+            &clean_pass,
+            is_admin,
+            vpn_connected,
+            tun_active,
+        )
+    })
+    .await
+    .map_err(|e| format!("Hotspot start failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn stop_vpn_hotspot(
+    core: tauri::State<'_, std::sync::Mutex<crate::core::manager::CoreManager>>,
+    settings: tauri::State<'_, std::sync::Mutex<SettingsManager>>,
+) -> Result<crate::core::hotspot::HotspotStatus, String> {
+    let (ssid, password) = {
+        let s = settings.lock().unwrap();
+        (
+            s.settings.ui.hotspot_ssid.clone(),
+            s.settings.ui.hotspot_password.clone(),
+        )
+    };
+    let (vpn_connected, tun_active) = {
+        let mut c = core.lock().unwrap();
+        (c.is_alive(), c.is_tun_alive())
+    };
+    let is_admin = crate::core::manager::CoreManager::is_admin();
+
+    tokio::task::spawn_blocking(move || {
+        crate::core::hotspot::stop_vpn_hotspot()?;
+        Ok(crate::core::hotspot::get_status(
+            ssid,
+            password,
+            is_admin,
+            vpn_connected,
+            tun_active,
+        ))
+    })
+    .await
+    .map_err(|e| format!("Hotspot stop failed: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -3495,5 +4067,106 @@ mod tests {
         assert_eq!(*sub.borrow(), gen);
         super::cancel_latency_tests();
         assert_ne!(*sub.borrow(), gen);
+    }
+
+    #[test]
+    fn parse_clash_connections_classifies_routes_and_filters_internal_noise() {
+        let payload = serde_json::json!({
+            "uploadTotal": 12000,
+            "downloadTotal": 98000,
+            "connections": [
+                {
+                    "id": "c1",
+                    "upload": 500,
+                    "download": 45000,
+                    "start": "2026-12-30T10:00:01Z",
+                    "chains": ["proxy"],
+                    "rule": "final",
+                    "rulePayload": "",
+                    "metadata": {
+                        "network": "tcp",
+                        "host": "youtube.com",
+                        "destinationIP": "142.250.185.78",
+                        "destinationPort": "443",
+                        "processPath": "C:\\Program Files\\Google\\Chrome\\chrome.exe"
+                    }
+                },
+                {
+                    "id": "c2",
+                    "upload": 200,
+                    "download": 2000,
+                    "start": "2026-12-30T10:00:02Z",
+                    "chains": ["direct"],
+                    "rule": "domain_suffix",
+                    "rulePayload": "ir",
+                    "metadata": {
+                        "network": "tcp",
+                        "host": "digikala.com",
+                        "destinationIP": "185.143.234.1",
+                        "destinationPort": "443",
+                        "process": "Muse.Root.exe"
+                    }
+                },
+                {
+                    "id": "c3",
+                    "upload": 0,
+                    "download": 0,
+                    "start": "2026-12-30T10:00:03Z",
+                    "chains": ["block"],
+                    "rule": "geosite",
+                    "rulePayload": "category-ads-all",
+                    "metadata": {
+                        "network": "tcp",
+                        "host": "doubleclick.net",
+                        "destinationIP": "1.2.3.4",
+                        "destinationPort": "443",
+                        "process": "chrome.exe"
+                    }
+                },
+                {
+                    "id": "c-dns",
+                    "upload": 100,
+                    "download": 100,
+                    "chains": ["dns-out"],
+                    "metadata": { "host": "8.8.8.8", "destinationIP": "8.8.8.8", "destinationPort": "53" }
+                },
+                {
+                    "id": "c-core",
+                    "upload": 999999,
+                    "download": 999999,
+                    "chains": ["direct"],
+                    "metadata": {
+                        "host": "1.2.3.4",
+                        "destinationIP": "1.2.3.4",
+                        "destinationPort": "443",
+                        "processPath": "C:\\Program Files\\Vxray\\bin\\xray.exe"
+                    }
+                },
+                {
+                    "id": "c-loop",
+                    "upload": 10,
+                    "download": 10,
+                    "chains": ["direct"],
+                    "metadata": { "host": "localhost", "destinationIP": "127.0.0.1", "destinationPort": "9091" }
+                }
+            ]
+        });
+
+        let snap = super::parse_clash_connections_payload(&payload, "tun");
+        assert!(snap.connected);
+        assert_eq!(snap.mode, "tun");
+        assert_eq!(snap.active_count, 3);
+        assert_eq!(snap.proxy_count, 1);
+        assert_eq!(snap.direct_count, 1);
+        assert_eq!(snap.block_count, 1);
+        // Sorted by total bytes desc: youtube.com (45500) -> digikala.com (2200) -> doubleclick.net (0)
+        assert_eq!(snap.connections[0].host, "youtube.com");
+        assert_eq!(snap.connections[0].process, "chrome.exe");
+        assert_eq!(snap.connections[0].route, "proxy");
+        assert_eq!(snap.connections[1].host, "digikala.com");
+        assert_eq!(snap.connections[1].process, "Muse.Root.exe");
+        assert_eq!(snap.connections[1].route, "direct");
+        assert_eq!(snap.connections[1].rule, "domain_suffix: ir");
+        assert_eq!(snap.connections[2].route, "block");
     }
 }

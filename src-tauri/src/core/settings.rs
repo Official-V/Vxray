@@ -155,6 +155,14 @@ fn default_server_layout() -> String {
     "comfortable".to_string()
 }
 
+fn default_hotspot_ssid() -> String {
+    "Vxray-VPN".to_string()
+}
+
+fn default_hotspot_password() -> String {
+    "Vxray2026!".to_string()
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct UiState {
     #[serde(default)]
@@ -185,6 +193,10 @@ pub struct UiState {
     pub theme: String,
     #[serde(default = "default_server_layout")]
     pub server_layout: String,
+    #[serde(default = "default_hotspot_ssid")]
+    pub hotspot_ssid: String,
+    #[serde(default = "default_hotspot_password")]
+    pub hotspot_password: String,
 }
 
 impl Default for UiState {
@@ -204,6 +216,8 @@ impl Default for UiState {
             auto_update_subs: true,
             theme: default_theme(),
             server_layout: default_server_layout(),
+            hotspot_ssid: default_hotspot_ssid(),
+            hotspot_password: default_hotspot_password(),
         }
     }
 }

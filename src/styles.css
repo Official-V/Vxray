@@ -8617,3 +8617,831 @@ html[data-server-layout="grid"] .server-action-btn svg {
   width: 12px;
   height: 12px;
 }
+
+/* ============================================================================
+   Live Connection Monitor (Routing -> Live Monitor)
+   ============================================================================ */
+.routing-tab-monitor {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.monitor-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.monitor-tab-dot.is-live {
+  background: var(--success);
+  opacity: 1;
+  box-shadow: 0 0 8px rgba(var(--success-rgb), 0.7);
+}
+
+.routing-tab-btn.active .monitor-tab-dot:not(.is-live) {
+  background: var(--solid-inv);
+  opacity: 0.55;
+}
+
+.monitor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.monitor-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.monitor-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--ov-008);
+  background: var(--ov-003);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.monitor-filter-pill:hover:not(.active) {
+  background: var(--ov-006);
+  color: var(--text-primary);
+  border-color: var(--ov-015);
+}
+
+.monitor-filter-pill.active {
+  background: var(--solid);
+  color: var(--solid-inv);
+  border-color: var(--solid);
+}
+
+.monitor-pill-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.monitor-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.monitor-dot.is-proxy { background: var(--success); }
+.monitor-dot.is-direct { background: var(--warning); }
+.monitor-dot.is-block { background: var(--error); }
+
+.monitor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.monitor-mode-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--ov-004);
+  border: 1px solid var(--ov-008);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.monitor-mode-chip.is-live {
+  color: var(--success);
+  border-color: rgba(var(--success-rgb), 0.28);
+  background: rgba(var(--success-rgb), 0.08);
+}
+
+.monitor-mode-chip.is-paused {
+  color: var(--warning);
+  border-color: rgba(var(--warning-rgb), 0.28);
+  background: rgba(var(--warning-rgb), 0.08);
+}
+
+.monitor-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--ov-008);
+  background: var(--ov-003);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.monitor-icon-btn:hover {
+  background: var(--ov-008);
+  color: var(--text-primary);
+  border-color: var(--ov-018);
+}
+
+.monitor-icon-btn.is-paused {
+  color: var(--warning);
+  border-color: rgba(var(--warning-rgb), 0.35);
+  background: rgba(var(--warning-rgb), 0.1);
+}
+
+.monitor-icon-btn.danger:hover {
+  color: var(--error);
+  border-color: rgba(var(--error-rgb), 0.35);
+  background: rgba(var(--error-rgb), 0.1);
+}
+
+.monitor-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.monitor-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.monitor-search-icon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.monitor-search-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 32px !important;
+  border-radius: 9px !important;
+  font-size: 12.5px;
+  margin: 0 !important;
+}
+
+.monitor-totals {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 11px;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--ov-003);
+  border: 1px solid var(--ov-007);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.monitor-total-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.monitor-arrow.down { color: var(--success); }
+.monitor-arrow.up { color: var(--text-faint); }
+
+.monitor-list {
+  margin-top: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--ov-007);
+  background: var(--list-sheet-bg);
+  overflow: hidden;
+  max-height: 390px;
+  overflow-y: auto;
+}
+
+.monitor-empty {
+  padding: 36px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.monitor-empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.monitor-empty-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  max-width: 360px;
+  line-height: 1.45;
+}
+
+.monitor-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ov-005);
+  transition: background 0.14s ease;
+}
+
+.monitor-row:last-child {
+  border-bottom: none;
+}
+
+.monitor-row:hover {
+  background: var(--plate-hover);
+}
+
+.monitor-route-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2.5px 7px;
+  border-radius: 6px;
+  min-width: 52px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.monitor-route-pill.proxy {
+  color: var(--success);
+  background: rgba(var(--success-rgb), 0.12);
+  border: 1px solid rgba(var(--success-rgb), 0.25);
+}
+
+.monitor-route-pill.direct {
+  color: var(--warning);
+  background: rgba(var(--warning-rgb), 0.11);
+  border: 1px solid rgba(var(--warning-rgb), 0.26);
+}
+
+.monitor-route-pill.block {
+  color: var(--error);
+  background: rgba(var(--error-rgb), 0.12);
+  border: 1px solid rgba(var(--error-rgb), 0.26);
+}
+
+.monitor-col-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.monitor-host-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.monitor-host {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+}
+
+.monitor-port {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+.monitor-proto {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--ov-006);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.monitor-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.monitor-proc {
+  color: var(--text-secondary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 190px;
+  direction: ltr;
+}
+
+.monitor-rule {
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+}
+
+.monitor-traffic {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  direction: ltr;
+}
+
+.monitor-traffic-up {
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.monitor-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+
+.monitor-row:hover .monitor-row-actions {
+  opacity: 1;
+}
+
+.monitor-quick-btn {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--ov-01);
+  background: var(--ov-004);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.monitor-quick-btn:hover {
+  background: var(--solid);
+  color: var(--solid-inv);
+  border-color: var(--solid);
+}
+
+.monitor-kill-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.monitor-kill-btn:hover {
+  background: rgba(var(--error-rgb), 0.14);
+  color: var(--error);
+}
+
+/* ============================================================================
+   True VPN Wi-Fi Personal Hotspot (Settings -> General)
+   ============================================================================ */
+.hotspot-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px;
+  gap: 16px;
+  padding: 15px 16px;
+  border-radius: 13px;
+  background: var(--card-option-bg);
+  border: 1px solid var(--ov-008);
+  align-items: center;
+}
+
+.hotspot-card.is-live {
+  border-color: rgba(var(--success-rgb), 0.36);
+  box-shadow: 0 0 0 1px rgba(var(--success-rgb), 0.10) inset;
+}
+
+.hotspot-main {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+}
+
+.hotspot-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hotspot-head-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hotspot-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hotspot-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  opacity: 0.5;
+  flex-shrink: 0;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.hotspot-card.is-live .hotspot-status-dot {
+  background: var(--success);
+  opacity: 1;
+  box-shadow: 0 0 9px rgba(var(--success-rgb), 0.75);
+}
+
+.hotspot-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hotspot-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--ov-005);
+  border: 1px solid var(--ov-01);
+  color: var(--text-muted);
+}
+
+.hotspot-card.is-live .hotspot-badge {
+  color: var(--success);
+  background: rgba(var(--success-rgb), 0.12);
+  border-color: rgba(var(--success-rgb), 0.28);
+}
+
+.hotspot-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.hotspot-power-btn {
+  flex-shrink: 0;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--solid);
+  background: var(--solid);
+  color: var(--solid-inv);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.16s ease, transform 0.14s ease, background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.hotspot-power-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.hotspot-power-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.hotspot-power-btn.is-stop {
+  background: rgba(var(--error-rgb), 0.14);
+  color: var(--error);
+  border-color: rgba(var(--error-rgb), 0.35);
+}
+
+.hotspot-power-btn.is-stop:hover:not(:disabled) {
+  background: rgba(var(--error-rgb), 0.22);
+  opacity: 1;
+}
+
+.hotspot-req-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(var(--warning-rgb), 0.08);
+  border: 1px solid rgba(var(--warning-rgb), 0.24);
+  font-size: 11.8px;
+  color: var(--text-primary);
+}
+
+.hotspot-req-banner.is-error {
+  background: rgba(var(--error-rgb), 0.09);
+  border-color: rgba(var(--error-rgb), 0.28);
+  color: var(--error);
+}
+
+.hotspot-req-text {
+  line-height: 1.4;
+}
+
+.hotspot-req-btn {
+  flex-shrink: 0;
+  padding: 4.5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ov-018);
+  background: var(--ov-008);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hotspot-req-btn:hover {
+  background: var(--solid);
+  color: var(--solid-inv);
+  border-color: var(--solid);
+}
+
+.hotspot-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.hotspot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hotspot-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.hotspot-input {
+  width: 100% !important;
+  min-width: 0 !important;
+  height: 34px;
+  font-size: 12.5px;
+  direction: ltr;
+}
+
+.hotspot-pass-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.hotspot-pass-wrap .hotspot-input {
+  padding-right: 32px !important;
+}
+
+.hotspot-eye-btn {
+  position: absolute;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 5px;
+}
+
+.hotspot-eye-btn:hover {
+  color: var(--text-primary);
+  background: var(--ov-008);
+}
+
+.hotspot-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.hotspot-feedback {
+  font-weight: 600;
+  color: var(--success);
+}
+
+.hotspot-feedback.is-error {
+  color: var(--error);
+}
+
+.hotspot-qr-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.hotspot-qr-frame {
+  width: 112px;
+  height: 112px;
+  padding: 5px;
+  border-radius: 11px;
+  background: #ffffff;
+  border: 1px solid var(--ov-015);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
+
+.hotspot-qr-frame svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hotspot-qr-caption {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .hotspot-card {
+    grid-template-columns: 1fr;
+  }
+  .hotspot-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================================
+   One-Click Backup & Restore (Settings -> General)
+   ============================================================================ */
+.backup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: var(--card-option-bg);
+  border: 1px solid var(--ov-008);
+}
+
+.backup-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.backup-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.backup-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7.5px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--ov-015);
+  background: var(--ov-004);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+
+.backup-btn:not(.primary):hover:not(:disabled) {
+  background: var(--ov-01);
+  border-color: var(--ov-025);
+}
+
+.backup-btn.primary {
+  background: var(--solid);
+  color: var(--solid-inv);
+  border-color: var(--solid);
+}
+
+.backup-btn.primary:hover:not(:disabled) {
+  background: var(--solid);
+  color: var(--solid-inv);
+  border-color: var(--solid);
+  opacity: 0.88;
+}
+
+.backup-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.backup-feedback {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: rgba(var(--success-rgb), 0.1);
+  border: 1px solid rgba(var(--success-rgb), 0.25);
+  color: var(--success);
+}
+
+.backup-feedback.is-error {
+  background: rgba(var(--error-rgb), 0.1);
+  border-color: rgba(var(--error-rgb), 0.28);
+  color: var(--error);
+}
+
+/* ============================================================================
+   RTL Adjustments for Monitor, Hotspot, and Backup
+   ============================================================================ */
+html[data-rtl="true"] .monitor-toolbar,
+html[data-rtl="true"] .monitor-filters,
+html[data-rtl="true"] .monitor-actions,
+html[data-rtl="true"] .monitor-search-row,
+html[data-rtl="true"] .hotspot-head,
+html[data-rtl="true"] .hotspot-status-row,
+html[data-rtl="true"] .hotspot-req-banner,
+html[data-rtl="true"] .hotspot-footer,
+html[data-rtl="true"] .backup-actions {
+  flex-direction: row-reverse;
+}
+
+html[data-rtl="true"] .monitor-search-icon {
+  left: auto;
+  right: 11px;
+}
+
+html[data-rtl="true"] .monitor-search-input {
+  padding: 0 32px 0 12px !important;
+  text-align: right;
+}
+
+html[data-rtl="true"] .hotspot-head-info,
+html[data-rtl="true"] .hotspot-field-label,
+html[data-rtl="true"] .hotspot-req-text,
+html[data-rtl="true"] .backup-info,
+html[data-rtl="true"] .backup-feedback {
+  text-align: right;
+  direction: rtl;
+}
+
+html[data-rtl="true"] .hotspot-card {
+  grid-template-columns: 128px minmax(0, 1fr);
+}
+
+html[data-rtl="true"] .hotspot-qr-col {
+  order: -1;
+}
+
+html[data-rtl="true"] .backup-btn {
+  flex-direction: row-reverse;
+}

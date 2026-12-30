@@ -2707,7 +2707,8 @@ pub fn generate_tracker_config(
                 "freeipapi.com",
                 "myip.com",
                 "ipify.org",
-                "cp.cloudflare.com"
+                "cp.cloudflare.com",
+                "www.gstatic.com"
             ],
             "outbound": "proxy"
         }),
@@ -2773,7 +2774,8 @@ pub fn generate_tracker_config(
                 "freeipapi.com",
                 "myip.com",
                 "ipify.org",
-                "cp.cloudflare.com"
+                "cp.cloudflare.com",
+                "www.gstatic.com"
             ],
             "server": "dns_remote"
         }));
@@ -3310,7 +3312,8 @@ pub fn generate_config(
                 "freeipapi.com",
                 "myip.com",
                 "ipify.org",
-                "cp.cloudflare.com"
+                "cp.cloudflare.com",
+                "www.gstatic.com"
             ],
             "server": "dns_remote"
         }));
@@ -3531,7 +3534,8 @@ fn generate_tun_config_with_ipv6(
                 "freeipapi.com",
                 "myip.com",
                 "ipify.org",
-                "cp.cloudflare.com"
+                "cp.cloudflare.com",
+                "www.gstatic.com"
             ],
             "outbound": "proxy"
         }));
@@ -3615,7 +3619,8 @@ fn generate_tun_config_with_ipv6(
                 "freeipapi.com",
                 "myip.com",
                 "ipify.org",
-                "cp.cloudflare.com"
+                "cp.cloudflare.com",
+                "www.gstatic.com"
             ],
             "server": "dns-remote"
         }));
@@ -4282,7 +4287,8 @@ pub fn generate_xray_config(
                 "domain:freeipapi.com",
                 "domain:myip.com",
                 "domain:ipify.org",
-                "domain:cp.cloudflare.com"
+                "domain:cp.cloudflare.com",
+                "domain:www.gstatic.com"
             ],
             "outboundTag": "proxy"
         }));

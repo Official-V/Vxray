@@ -2303,8 +2303,11 @@ pub fn get_or_create_live_client(port: u16) -> reqwest::Client {
     }
     let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{}", port)).unwrap();
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(4))
         .connect_timeout(std::time::Duration::from_secs(3))
+        .pool_idle_timeout(std::time::Duration::from_secs(20))
+        .pool_max_idle_per_host(1)
+        .tcp_keepalive(std::time::Duration::from_secs(15))
         .proxy(proxy)
         .build()
         .unwrap();
@@ -2434,6 +2437,52 @@ async fn real_delay_ping_cancellable(
 
     if one_time.is_empty() {
         if reuse {
+            // Self-heal stale/half-open keep-alive sockets AND single-CDN (Cloudflare) hiccups:
+            // immediately flush LIVE_CLIENT and race Cloudflare + Google gstatic on a brand-new
+            // socket before ever reporting a failure to the UI.
+            reset_live_client();
+            let fresh = get_or_create_live_client(port);
+            let ts2 = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            let cf_url = format!("https://cp.cloudflare.com/generate_204?nocache={}", ts2);
+            let gs_url = format!("http://www.gstatic.com/generate_204?nocache={}", ts2);
+
+            let c_cf = fresh.clone();
+            let f_cf = async move {
+                let t0 = tokio::time::Instant::now();
+                let res = c_cf.get(&cf_url).send().await.ok()?;
+                let code = res.status().as_u16();
+                if res.status().is_success() || code == 204 || code == 200 {
+                    Some((t0.elapsed().as_millis() as i64).max(1))
+                } else {
+                    None
+                }
+            };
+
+            let c_gs = fresh;
+            let f_gs = async move {
+                let t0 = tokio::time::Instant::now();
+                let res = c_gs.get(&gs_url).send().await.ok()?;
+                let code = res.status().as_u16();
+                if res.status().is_success() || code == 204 || code == 200 {
+                    Some((t0.elapsed().as_millis() as i64).max(1))
+                } else {
+                    None
+                }
+            };
+
+            use futures_util::stream::{FuturesUnordered, StreamExt};
+            let mut probes: FuturesUnordered<std::pin::Pin<Box<dyn std::future::Future<Output = Option<i64>> + Send>>> =
+                FuturesUnordered::new();
+            probes.push(Box::pin(f_cf));
+            probes.push(Box::pin(f_gs));
+            while let Some(res) = probes.next().await {
+                if let Some(ms) = res {
+                    return ms;
+                }
+            }
             reset_live_client();
         }
         -1

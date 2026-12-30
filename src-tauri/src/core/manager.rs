@@ -333,6 +333,12 @@ impl CoreManager {
             return false;
         }
 
+        if let Some(p) = self.tracker_process.as_mut() {
+            if !matches!(p.try_wait(), Ok(None)) {
+                return false;
+            }
+        }
+
         if let Some(p) = self.tun_process.as_mut() {
             if !matches!(p.try_wait(), Ok(None)) {
                 return false;

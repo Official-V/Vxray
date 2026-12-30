@@ -531,6 +531,14 @@ async function initApp() {
   livePingInterval = setInterval(runLivePing, 4000);
   crashCheckInterval = setInterval(checkCoreHealth, 2000);
 
+  // Immediately refresh live ping when the user returns to the window (e.g. restored from tray
+  // after WebView2 throttled background timers), so stale idle readings self-heal right away.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && isRunning && !isConnecting && !livePingInFlight) {
+      runLivePing();
+    }
+  });
+
   // The backend reaps a core that died on its own and clears the system proxy it was
   // carrying. It announces that here. checkCoreHealth owns the reconnect attempt and the
   // back-off counters around it, and its guard is `if (!isRunning ...) return` -- so this
@@ -2107,7 +2115,7 @@ async function checkIp(useProxy) {
     animateIpAndFlag(parsed.query || '---.---.---.---', flagSrc);
   } catch (e) {
     if (isRunning && isConnecting) {
-      if (Date.now() - connectStartTime > 5000) {
+      if (Date.now() - connectStartTime > 12000) {
         log(t('log.timeout_network'));
         isConnecting = false;
         consecutivePingFailures = 4;
@@ -2136,11 +2144,22 @@ function applyLivePingToggle() {
   updateSmartDash(_lastDashState, _lastDashPing);
 }
 
+let livePingInFlight = false;
+let livePingInFlightSince = 0;
+
 async function runLivePing() {
   if (!isRunning || !connectedServerLink) {
     updateLivePingLabel(null);
     return;
   }
+
+  // Prevent overlapping live-ping probes (e.g. when WebView2 unthrottles background timers
+  // on window restore or a slow probe crosses the 4s tick) from stacking consecutive failures.
+  if (livePingInFlight && Date.now() - livePingInFlightSince < 12000) {
+    return;
+  }
+  livePingInFlight = true;
+  livePingInFlightSince = Date.now();
 
   const currentLink = connectedServerLink;
   const pingStartTime = Date.now();
@@ -2153,6 +2172,8 @@ async function runLivePing() {
     if (currentLink === connectedServerLink && connectStartTime <= pingStartTime) {
       updateLivePingLabel(null);
     }
+  } finally {
+    livePingInFlight = false;
   }
 }
 
@@ -2195,11 +2216,20 @@ function updateLivePingLabel(latency) {
     return;
   }
 
+  const wasTimedOut = consecutivePingFailures >= 4;
   consecutivePingFailures = 0;
 
   const ms = typeof latency === 'number' ? latency : parseInt(latency);
   if (Number.isFinite(ms) && ms > 0 && typeof recordTelemetrySample === 'function') {
     recordTelemetrySample(true, ms);
+  }
+
+  if (wasTimedOut) {
+    // Auto-refresh IP/country badge if we just recovered from a transient timeout state
+    const curIp = document.getElementById('ip-address')?.textContent || '';
+    if (!curIp || curIp.includes('---') || curIp === t('dock.ip_failed')) {
+      checkIp(true);
+    }
   }
   
   if (connectedServerLink && (!isConnecting || isTunRouted)) {

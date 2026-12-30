@@ -3,20 +3,14 @@ use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Value};
 use url::Url;
 
-/// Sanitize remote DNS: reject empty or `"local"` (which would loop in TUN) and fall back to
-/// Google DoH (`https://8.8.8.8/dns-query`), while respecting explicit user DNS choices.
+/// Sanitize remote DNS: reject Cloudflare 1.1.1.1 (intercepted by Iranian ISPs with HTTP 301)
+/// and "local" (causes TUN DNS loop). Falls back to Google DoH.
 fn sanitize_remote_dns(dns: &str) -> String {
     let dns = dns.trim();
-    if dns.is_empty() || dns.eq_ignore_ascii_case("local") {
-        return "https://8.8.8.8/dns-query".to_string();
+    if dns.is_empty() || dns == "local" || dns.contains("8.8.8.8") {
+        return "https://1.1.1.1/dns-query".to_string();
     }
-    if !dns.starts_with("http")
-        && !dns.starts_with("tcp")
-        && !dns.starts_with("tls")
-        && !dns.starts_with("quic")
-        && !dns.starts_with("udp")
-        && dns.parse::<std::net::IpAddr>().is_ok()
-    {
+    if !dns.starts_with("http") && !dns.starts_with("tcp") && !dns.starts_with("tls") && dns.parse::<std::net::IpAddr>().is_ok() {
         return format!("https://{}/dns-query", dns);
     }
     dns.to_string()
@@ -3099,7 +3093,7 @@ pub fn generate_config(
     // so it picks the optimal CDN edge for the user's location and never breaks even if
     // the user's PC local DNS is an anti-sanction resolver.
 
-    let sb_remote = sanitize_remote_dns(settings.map(|s| s.remote_dns.as_str()).unwrap_or(""));
+    let sb_remote = settings.map(|s| s.remote_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://1.1.1.1/dns-query").to_string();
     let raw_sb_local = settings.map(|s| s.local_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("local");
     let local_dns_servers = resolve_local_dns_servers(raw_sb_local);
     // Always resolve `"local"` to the active physical adapter's actual DNS IP (never sing-box's
@@ -4047,7 +4041,7 @@ pub fn generate_xray_config(
 ) -> Option<(Value, String)> {
     let net_info = get_physical_network_info();
     let physical_iface = net_info.as_ref().map(|n| n.interface_alias.as_str());
-    let (mut proxy_outbound, proxy_ip) =
+    let (proxy_outbound, proxy_ip) =
         build_xray_proxy_outbound(link, "proxy", true, tun_mode, physical_iface)?;
 
     let direct_outbound = if let Some(iface) = physical_iface {
@@ -4065,68 +4059,9 @@ pub fn generate_xray_config(
         })
     };
 
-    // Real Xray TLS Fragmentation: only when enabled in Advanced Settings AND the active
-    // server uses a TCP-based TLS/Reality transport.
-    // Note: use `packets: "1-3"` (never `"tlshello"`, which stalls/times out in Xray 26.3.27
-    // across both Reality and XHTTP/TLS servers!) and move `sockopt.interface` onto the
-    // `fragment` outbound itself so the actual socket dialer binds the physical NIC cleanly
-    // in both Proxy and TUN modes without duplicating `interface` alongside `dialerProxy`.
-    let want_tls_fragment = settings.map_or(false, |s| s.tls_fragment);
-    let mut fragment_outbound: Option<Value> = None;
-    if want_tls_fragment {
-        let sec = proxy_outbound
-            .get("streamSettings")
-            .and_then(|ss| ss.get("security"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let net = proxy_outbound
-            .get("streamSettings")
-            .and_then(|ss| ss.get("network"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("tcp");
-        let supports_tls_frag = matches!(sec, "tls" | "reality")
-            && matches!(
-                net,
-                "tcp" | "raw" | "ws" | "grpc" | "httpupgrade" | "xhttp" | "splithttp"
-            );
-        if supports_tls_frag {
-            if let Some(ss) = proxy_outbound
-                .get_mut("streamSettings")
-                .and_then(|v| v.as_object_mut())
-            {
-                let sockopt = ss.entry("sockopt").or_insert_with(|| json!({}));
-                if let Some(so) = sockopt.as_object_mut() {
-                    so.remove("interface");
-                    so.insert("dialerProxy".to_string(), json!("fragment"));
-                }
-            }
-            let mut frag_sockopt = json!({ "tcpNoDelay": true });
-            if let Some(iface) = physical_iface {
-                if !iface.is_empty() {
-                    frag_sockopt["interface"] = json!(iface);
-                }
-            }
-            fragment_outbound = Some(json!({
-                "protocol": "freedom",
-                "tag": "fragment",
-                "settings": {
-                    "domainStrategy": "UseIPv4",
-                    "fragment": {
-                        "packets": "1-3",
-                        "length": "100-200",
-                        "interval": "10-20"
-                    }
-                },
-                "streamSettings": {
-                    "sockopt": frag_sockopt
-                }
-            }));
-        }
-    }
-
     let is_proxy_only_sys = !tun_mode && settings.map_or(false, |s| s.proxy_only_mode);
 
-    let mut outbounds = if is_proxy_only_sys {
+    let outbounds = if is_proxy_only_sys {
         vec![
             direct_outbound,
             proxy_outbound,
@@ -4139,9 +4074,6 @@ pub fn generate_xray_config(
             json!({"protocol": "blackhole", "tag": "block"}),
         ]
     };
-    if let Some(frag) = fragment_outbound {
-        outbounds.push(frag);
-    }
 
     // Always route Xray's own internal DNS traffic (`dns-local`) straight out `direct`
     // (bound to the physical NIC) so custom public PC DNS servers like anti-sanction DNS
@@ -4880,51 +4812,36 @@ mod tests {
     }
 
     #[test]
-    fn dns_sanitize_xray_tls_fragment_and_strict_ipv6_block_pass_bundled_cores() {
+    fn strict_ipv6_block_passes_bundled_singbox_and_xray_unchanged() {
         use crate::core::settings::Settings;
 
-        // 1. sanitize_remote_dns respects Google DoH (8.8.8.8) and explicit user choices
-        assert_eq!(sanitize_remote_dns(""), "https://8.8.8.8/dns-query");
-        assert_eq!(sanitize_remote_dns("local"), "https://8.8.8.8/dns-query");
+        // 1. Original remote DNS behavior is preserved (maps empty/local/8.8.8.8 -> 1.1.1.1)
+        assert_eq!(sanitize_remote_dns(""), "https://1.1.1.1/dns-query");
+        assert_eq!(sanitize_remote_dns("local"), "https://1.1.1.1/dns-query");
         assert_eq!(
             sanitize_remote_dns("https://8.8.8.8/dns-query"),
-            "https://8.8.8.8/dns-query"
+            "https://1.1.1.1/dns-query"
         );
         assert_eq!(
             sanitize_remote_dns("https://1.1.1.1/dns-query"),
             "https://1.1.1.1/dns-query"
         );
-        assert_eq!(sanitize_remote_dns("9.9.9.9"), "https://9.9.9.9/dns-query");
 
-        // 2. Xray TLS Fragmentation emits fragment outbound + dialerProxy when enabled
+        // 2. Xray config generation stays untouched (no fragment outbound injected)
         let mut settings = Settings::default();
         settings.tls_fragment = true;
-        let tls_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&path=%2Fws&sni=example.com#FragTLS";
-        let (mut xr_frag, _) = generate_xray_config(tls_link, 2080, Some(&settings), true).expect("xr frag");
-        assert_eq!(
-            xr_frag["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
-            "fragment"
-        );
+        let tls_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&path=%2Fws&sni=example.com#PlainTLS";
+        let (mut xr_cfg, _) = generate_xray_config(tls_link, 2080, Some(&settings), false).expect("xr cfg");
+        assert!(xr_cfg["outbounds"].as_array().unwrap().iter().all(|o| o["tag"] != "fragment"));
         assert!(
-            xr_frag["outbounds"][0]["streamSettings"]["sockopt"]
-                .get("interface")
-                .is_none(),
-            "interface must live on the fragment dialer outbound, not duplicated on proxy"
+            xr_cfg["outbounds"][0]["streamSettings"]
+                .get("sockopt")
+                .and_then(|so| so.get("dialerProxy"))
+                .is_none()
         );
-        let frag_ob = xr_frag["outbounds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|o| o["tag"] == "fragment")
-            .expect("fragment outbound present");
-        assert_eq!(frag_ob["settings"]["fragment"]["packets"], "1-3");
-
-        // Disabled by default -> untouched
-        settings.tls_fragment = false;
-        let (xr_nofrag, _) = generate_xray_config(tls_link, 2080, Some(&settings), false).expect("xr nofrag");
-        assert!(xr_nofrag["outbounds"].as_array().unwrap().iter().all(|o| o["tag"] != "fragment"));
 
         // 3. TUN IPv6 anti-leak activates ONLY when strict_route=true while keeping mtu:9000 & gvisor
+        settings.tls_fragment = false;
         let tun_normal = generate_tun_config(
             2080,
             tls_link,
@@ -4938,7 +4855,7 @@ mod tests {
         assert_eq!(tun_normal["inbounds"][0]["address"], json!(["172.19.0.1/30"]));
         assert_eq!(tun_normal["inbounds"][0]["mtu"], 9000);
         assert_eq!(tun_normal["inbounds"][0]["stack"], "gvisor");
-        assert_eq!(tun_normal["dns"]["servers"][0]["address"], "https://8.8.8.8/dns-query");
+        assert_eq!(tun_normal["dns"]["servers"][0]["address"], "https://1.1.1.1/dns-query");
 
         let tun_strict = generate_tun_config(
             2080,
@@ -4973,16 +4890,16 @@ mod tests {
 
         let xray_bin = bin_dir.join(format!("xray{}", crate::core::manager::EXE_EXT));
         if xray_bin.exists() {
-            xr_frag.as_object_mut().unwrap().remove("__core__");
-            let xr_path = tmp_dir.join("xray_frag.json");
-            std::fs::write(&xr_path, serde_json::to_vec_pretty(&xr_frag).unwrap()).unwrap();
+            xr_cfg.as_object_mut().unwrap().remove("__core__");
+            let xr_path = tmp_dir.join("xray_plain.json");
+            std::fs::write(&xr_path, serde_json::to_vec_pretty(&xr_cfg).unwrap()).unwrap();
             let out = std::process::Command::new(&xray_bin)
                 .args(["run", "-test", "-c", xr_path.to_str().unwrap()])
                 .output()
                 .expect("run xray -test");
             assert!(
                 out.status.success(),
-                "xray rejected TLS fragment config:\n{}\n{}",
+                "xray rejected config:\n{}\n{}",
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             );

@@ -1731,8 +1731,11 @@ async function toggleConnection() {
             }
           }
           
-          // Let IP checking run in background after a healthy delay to ensure old proxy socket is fully dead
-          setTimeout(() => checkIp(true), (seamless && tunMode) ? 150 : 300);
+          // Backend already awaited old-core exit, verified port 2080/2081 readiness, and reset
+          // the pooled client — fire IP geolocation and live ping immediately in parallel so
+          // both Proxy and TUN modes flip to Connected + real ms without waiting for the 4s timer.
+          checkIp(true);
+          runLivePing();
           // The new link may carry a transport the app rules cannot ride on.
           refreshProcessRuleWarning();
       try { await invoke('save_last_connection', { link, tunMode }); } catch (_) {}
@@ -2209,12 +2212,19 @@ function updateLivePingLabel(latency) {
   }
   
   if (isConnecting) {
-    if (isTunRouted) {
-      isConnecting = false;
-      updateSmartDash('connected', ms);
-    } else {
-      updateSmartDash('processing');
+    // A valid positive latency proves end-to-end HTTPS traffic is already flowing through the
+    // new tunnel — flip to Connected + live ms immediately while checkIp updates the IP/country badge.
+    isTunRouted = true;
+    isConnecting = false;
+    if (connectedServerLink) {
+      const item = document.querySelector(`.server-item[data-link="${CSS.escape(connectedServerLink)}"]`);
+      if (item) {
+        item.classList.remove('processing');
+        item.classList.remove('timeout');
+        item.classList.add('connected');
+      }
     }
+    updateSmartDash('connected', ms);
   } else {
     updateSmartDash('connected', ms);
   }

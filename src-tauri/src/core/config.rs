@@ -2695,9 +2695,12 @@ pub fn generate_tracker_config(
     // bounced back to Xray's `direct` default outbound.
     let xray_socks_port = if is_proxy_only_sys { port + 2 } else { port + 1 };
 
-    let mut rules = vec![json!({"protocol": "dns", "outbound": "dns-out"})];
-    if is_proxy_only_sys {
-        rules.push(json!({
+    let mut rules = vec![
+        json!({"protocol": "dns", "outbound": "dns-out"}),
+        // Fast-path dashboard IP & live-ping endpoints straight to `proxy` BEFORE `bypass_iran`
+        // IP-CIDR rules so sing-box/stat-tracker never stalls doing a DoH lookup just to check
+        // whether `ip-api.com` or `cp.cloudflare.com` is an Iranian IP.
+        json!({
             "domain_suffix": [
                 "ip-api.com",
                 "ipwho.is",
@@ -2707,22 +2710,18 @@ pub fn generate_tracker_config(
                 "cp.cloudflare.com"
             ],
             "outbound": "proxy"
-        }));
-        rules.push(json!({
+        }),
+        json!({
             "ip_cidr": [
                 "1.1.1.1/32",
                 "1.0.0.1/32"
             ],
             "outbound": "proxy"
-        }));
-    }
+        }),
+    ];
     rules.extend(build_singbox_routing_rules(s));
 
-    let sb_remote = if s.remote_dns.is_empty() {
-        "https://1.1.1.1/dns-query".to_string()
-    } else {
-        s.remote_dns.clone()
-    };
+    let sb_remote = sanitize_remote_dns(&s.remote_dns);
     let raw_sb_local = if s.local_dns.is_empty() {
         "local"
     } else {
@@ -3174,26 +3173,26 @@ pub fn generate_config(
 
     let is_proxy_only_sys = !tun_mode && settings.map_or(false, |s| s.proxy_only_mode);
 
-    if is_proxy_only_sys {
-        rules.push(json!({
-            "domain_suffix": [
-                "ip-api.com",
-                "ipwho.is",
-                "freeipapi.com",
-                "myip.com",
-                "ipify.org",
-                "cp.cloudflare.com"
-            ],
-            "outbound": "proxy"
-        }));
-        rules.push(json!({
-            "ip_cidr": [
-                "1.1.1.1/32",
-                "1.0.0.1/32"
-            ],
-            "outbound": "proxy"
-        }));
-    }
+    // Fast-path dashboard IP & live-ping endpoints straight to `proxy` BEFORE `bypass_iran`
+    // IP-CIDR rules so sing-box forwards them immediately without a redundant local DoH lookup.
+    rules.push(json!({
+        "domain_suffix": [
+            "ip-api.com",
+            "ipwho.is",
+            "freeipapi.com",
+            "myip.com",
+            "ipify.org",
+            "cp.cloudflare.com"
+        ],
+        "outbound": "proxy"
+    }));
+    rules.push(json!({
+        "ip_cidr": [
+            "1.1.1.1/32",
+            "1.0.0.1/32"
+        ],
+        "outbound": "proxy"
+    }));
 
     // Inject user routing rules (bypass iran, bypass lan, block ads, custom rules)
     if let Some(s) = settings {
@@ -3253,7 +3252,7 @@ pub fn generate_config(
         }
     }
 
-    let sb_remote = settings.map(|s| s.remote_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://1.1.1.1/dns-query").to_string();
+    let sb_remote = sanitize_remote_dns(settings.map(|s| s.remote_dns.as_str()).unwrap_or(""));
     let raw_sb_local = settings.map(|s| s.local_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("local");
     let local_dns_servers = resolve_local_dns_servers(raw_sb_local);
     // Always resolve `"local"` to the active physical adapter's actual DNS IP (never sing-box's
@@ -3524,27 +3523,25 @@ fn generate_tun_config_with_ipv6(
     }
 
     if let Some(s) = settings {
-        if s.proxy_only_mode {
-            // Health-check endpoints so dashboard detects proxy IP and live ping
-            route_rules.push(json!({
-                "domain_suffix": [
-                    "ip-api.com",
-                    "ipwho.is",
-                    "freeipapi.com",
-                    "myip.com",
-                    "ipify.org",
-                    "cp.cloudflare.com"
-                ],
-                "outbound": "proxy"
-            }));
-            route_rules.push(json!({
-                "ip_cidr": [
-                    "1.1.1.1/32",
-                    "1.0.0.1/32"
-                ],
-                "outbound": "proxy"
-            }));
-        }
+        // Fast-path health-check / IP probe domains straight to `proxy` before IP-CIDR rules
+        route_rules.push(json!({
+            "domain_suffix": [
+                "ip-api.com",
+                "ipwho.is",
+                "freeipapi.com",
+                "myip.com",
+                "ipify.org",
+                "cp.cloudflare.com"
+            ],
+            "outbound": "proxy"
+        }));
+        route_rules.push(json!({
+            "ip_cidr": [
+                "1.1.1.1/32",
+                "1.0.0.1/32"
+            ],
+            "outbound": "proxy"
+        }));
         route_rules.extend(build_singbox_routing_rules(s));
     }
 

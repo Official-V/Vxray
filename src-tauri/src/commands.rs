@@ -1089,13 +1089,32 @@ pub async fn connect(
                 old_tun = c.take_tun_process();
                 start_new_tun = true;
             }
+        } else {
+            old_tun = c.take_tun_process();
+        }
+    }
 
-            #[cfg(target_os = "windows")]
-            if !needs_tun_dns_recovery {
+    // Await process termination and host-route updates together on a blocking thread outside
+    // `core.lock()` so ports are freed cleanly and `route.exe` never stalls the mutex.
+    let hotspot_active_before_connect = crate::core::hotspot::is_managed_active();
+    let route_new_ip = if tun_mode && !needs_tun_dns_recovery {
+        exact_ip.clone()
+    } else {
+        None
+    };
+    let route_old_ip = if !needs_tun_dns_recovery {
+        old_ip_for_route.clone()
+    } else {
+        None
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        let route_handle = std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            if tun_mode {
                 if let Some(gw) = get_default_gateway() {
-                    use std::os::windows::process::CommandExt;
-                    const CREATE_NO_WINDOW: u32 = 0x08000000;
-                    if let Some(new_ip) = &exact_ip {
+                    if let Some(new_ip) = &route_new_ip {
                         if new_ip.parse::<std::net::Ipv4Addr>().is_ok() {
                             let _ = std::process::Command::new("route")
                                 .creation_flags(CREATE_NO_WINDOW)
@@ -1103,9 +1122,9 @@ pub async fn connect(
                                 .output();
                         }
                     }
-                    if let Some(old) = &old_ip_for_route {
+                    if let Some(old) = &route_old_ip {
                         if old.parse::<std::net::Ipv4Addr>().is_ok()
-                            && exact_ip.as_deref() != Some(old.as_str())
+                            && route_new_ip.as_deref() != Some(old.as_str())
                         {
                             let _ = std::process::Command::new("route")
                                 .creation_flags(CREATE_NO_WINDOW)
@@ -1114,30 +1133,16 @@ pub async fn connect(
                         }
                     }
                 }
-            }
-        } else {
-            old_tun = c.take_tun_process();
-            #[cfg(target_os = "windows")]
-            // Delete old route if we are disabling TUN
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                if let Some(old) = &old_ip_for_route {
-                    if old.parse::<std::net::Ipv4Addr>().is_ok() {
-                        let _ = std::process::Command::new("route")
-                            .creation_flags(CREATE_NO_WINDOW)
-                            .args(["delete", old])
-                            .output();
-                    }
+            } else if let Some(old) = &route_old_ip {
+                if old.parse::<std::net::Ipv4Addr>().is_ok() {
+                    let _ = std::process::Command::new("route")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args(["delete", old])
+                        .output();
                 }
             }
-        }
-    }
+        });
 
-    // Await process termination on a blocking thread outside the lock to guarantee ports are free
-    // This prevents "bind: Only one usage" port collisions across rapid connect/disconnect/tun toggles.
-    let hotspot_active_before_connect = crate::core::hotspot::is_managed_active();
-    let _ = tokio::task::spawn_blocking(move || {
         let mut tun_killed = false;
         let mut core_killed = false;
         if old_tun.is_some() && hotspot_active_before_connect {
@@ -1165,12 +1170,15 @@ pub async fn connect(
             tun_killed = true;
         }
 
+        #[cfg(target_os = "windows")]
+        let _ = route_handle.join();
+
         if tun_killed {
             // Give Wintun driver a brief moment to deregister
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::thread::sleep(std::time::Duration::from_millis(120));
         } else if core_killed {
             // TCP ports are freed immediately on process exit
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     })
     .await;
@@ -1290,13 +1298,13 @@ pub async fn connect(
     // Step 4: Guard against transient Windows Wintun handle contention on fresh TUN start.
     // If vxray-tun.exe exits immediately (e.g. previous adapter still releasing), retry once.
     if spawned_fresh_tun {
-        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(120)).await;
         let tun_died_early = {
             let mut c = core.lock().unwrap();
             c.is_main_core_alive() && !c.is_tun_alive()
         };
         if tun_died_early {
-            tokio::time::sleep(tokio::time::Duration::from_millis(350)).await;
+            tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
             {
                 let mut c = core.lock().unwrap();
                 if !c.is_main_core_alive() {
@@ -1314,7 +1322,7 @@ pub async fn connect(
                 );
                 c.start_tun_core(tun_config, is_xray)?;
             }
-            tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
             if !core.lock().unwrap().is_tun_alive() {
                 return Err("log.tun_start_failed:TUN adapter failed to initialize".to_string());
             }
@@ -1393,8 +1401,11 @@ pub async fn disconnect(
 
 #[tauri::command]
 pub async fn check_ip(use_proxy: bool) -> Result<serde_json::Value, String> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+
     let mut builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(7))
+        .timeout(std::time::Duration::from_secs(4))
+        .connect_timeout(std::time::Duration::from_secs(3))
         .no_proxy()
         .local_address("0.0.0.0".parse().ok());
     if use_proxy {
@@ -1404,94 +1415,104 @@ pub async fn check_ip(use_proxy: bool) -> Result<serde_json::Value, String> {
 
     let client = builder.build().map_err(|e| e.to_string())?;
 
-        // Try ip-api.com first
-    if let Ok(res) = client.get("http://ip-api.com/json").send().await {
-        if let Ok(val) = res.json::<serde_json::Value>().await {
-            if val.get("query").is_some() {
-                return Ok(val);
-            }
+    // Tier 1: Race the two fastest IP geolocation providers in parallel so a rate-limited or
+    // slow endpoint never stalls connect/switch UI for 5-7 seconds.
+    let c1 = client.clone();
+    let f_ipapi = async move {
+        let res = c1.get("http://ip-api.com/json").send().await.ok()?;
+        let val = res.json::<serde_json::Value>().await.ok()?;
+        if val.get("query").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
+            Some(val)
+        } else {
+            None
+        }
+    };
+
+    let c2 = client.clone();
+    let f_ipwho = async move {
+        let res = c2.get("https://ipwho.is/").send().await.ok()?;
+        let mut val = res.json::<serde_json::Value>().await.ok()?;
+        let ip = val.get("ip").cloned()?;
+        if ip.as_str().map(|s| s.is_empty()).unwrap_or(true) {
+            return None;
+        }
+        val.as_object_mut()?.insert("query".to_string(), ip);
+        if let Some(cc) = val.get("country_code").cloned() {
+            val.as_object_mut()?.insert("countryCode".to_string(), cc);
+        }
+        Some(val)
+    };
+
+    let mut tier1: FuturesUnordered<std::pin::Pin<Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send>>> =
+        FuturesUnordered::new();
+    tier1.push(Box::pin(f_ipapi));
+    tier1.push(Box::pin(f_ipwho));
+    while let Some(res) = tier1.next().await {
+        if let Some(val) = res {
+            return Ok(val);
         }
     }
 
-    // Fallback to ipwho.is
-    if let Ok(res) = client.get("https://ipwho.is/").send().await {
-        if let Ok(mut val) = res.json::<serde_json::Value>().await {
-            if let Some(ip) = val.get("ip").cloned() {
-                val.as_object_mut().unwrap().insert("query".to_string(), ip);
-                if let Some(country_code) = val.get("country_code").cloned() {
-                    val.as_object_mut()
-                        .unwrap()
-                        .insert("countryCode".to_string(), country_code);
-                }
-                if let Some(country) = val.get("country").cloned() {
-                    val.as_object_mut()
-                        .unwrap()
-                        .insert("country".to_string(), country);
-                }
-                return Ok(val);
+    // Tier 2: Race resilient fallback providers in parallel
+    let c3 = client.clone();
+    let f_cf = async move {
+        let res = c3.get("https://1.1.1.1/cdn-cgi/trace").send().await.ok()?;
+        let text = res.text().await.ok()?;
+        let mut ip = String::new();
+        let mut loc = String::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("ip=") {
+                ip = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("loc=") {
+                loc = rest.trim().to_string();
             }
         }
-    }
-
-    // Fallback to freeipapi.com
-    if let Ok(res) = client.get("https://freeipapi.com/api/json/").send().await {
-        if let Ok(mut val) = res.json::<serde_json::Value>().await {
-            if let Some(ip) = val.get("ipAddress").cloned() {
-                val.as_object_mut().unwrap().insert("query".to_string(), ip);
-                if let Some(country_code) = val.get("countryCode").cloned() {
-                    val.as_object_mut()
-                        .unwrap()
-                        .insert("countryCode".to_string(), country_code);
-                }
-                if let Some(country) = val.get("countryName").cloned() {
-                    val.as_object_mut()
-                        .unwrap()
-                        .insert("country".to_string(), country);
-                }
-                return Ok(val);
-            }
+        if ip.is_empty() {
+            None
+        } else {
+            Some(serde_json::json!({
+                "query": ip,
+                "country": loc.clone(),
+                "countryCode": loc
+            }))
         }
-    }
+    };
 
-    // Fallback to api.myip.com
-    if let Ok(res) = client.get("https://api.myip.com/").send().await {
-        if let Ok(mut val) = res.json::<serde_json::Value>().await {
-            if let Some(ip) = val.get("ip").cloned() {
-                val.as_object_mut().unwrap().insert("query".to_string(), ip);
-                if let Some(country_code) = val.get("cc").cloned() {
-                    val.as_object_mut()
-                        .unwrap()
-                        .insert("countryCode".to_string(), country_code);
-                }
-                if let Some(country) = val.get("country").cloned() {
-                    val.as_object_mut()
-                        .unwrap()
-                        .insert("country".to_string(), country);
-                }
-                return Ok(val);
-            }
+    let c4 = client.clone();
+    let f_freeip = async move {
+        let res = c4.get("https://freeipapi.com/api/json/").send().await.ok()?;
+        let mut val = res.json::<serde_json::Value>().await.ok()?;
+        let ip = val.get("ipAddress").cloned()?;
+        val.as_object_mut()?.insert("query".to_string(), ip);
+        if let Some(cc) = val.get("countryCode").cloned() {
+            val.as_object_mut()?.insert("countryCode".to_string(), cc);
         }
-    }
+        if let Some(cn) = val.get("countryName").cloned() {
+            val.as_object_mut()?.insert("country".to_string(), cn);
+        }
+        Some(val)
+    };
 
-    // Fallback to Cloudflare trace to get IP directly (very resilient)
-    if let Ok(res) = client.get("https://1.1.1.1/cdn-cgi/trace").send().await {
-        if let Ok(text) = res.text().await {
-            let mut ip = String::new();
-            let mut loc = String::new();
-            for line in text.lines() {
-                if let Some(rest) = line.strip_prefix("ip=") {
-                    ip = rest.trim().to_string();
-                } else if let Some(rest) = line.strip_prefix("loc=") {
-                    loc = rest.trim().to_string();
-                }
-            }
-            if !ip.is_empty() {
-                return Ok(serde_json::json!({
-                    "query": ip,
-                    "country": loc.clone(),
-                    "countryCode": loc
-                }));
-            }
+    let c5 = client.clone();
+    let f_myip = async move {
+        let res = c5.get("https://api.myip.com/").send().await.ok()?;
+        let mut val = res.json::<serde_json::Value>().await.ok()?;
+        let ip = val.get("ip").cloned()?;
+        val.as_object_mut()?.insert("query".to_string(), ip);
+        if let Some(cc) = val.get("cc").cloned() {
+            val.as_object_mut()?.insert("countryCode".to_string(), cc);
+        }
+        Some(val)
+    };
+
+    let mut tier2: FuturesUnordered<std::pin::Pin<Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send>>> =
+        FuturesUnordered::new();
+    tier2.push(Box::pin(f_cf));
+    tier2.push(Box::pin(f_freeip));
+    tier2.push(Box::pin(f_myip));
+    while let Some(res) = tier2.next().await {
+        if let Some(val) = res {
+            return Ok(val);
         }
     }
 

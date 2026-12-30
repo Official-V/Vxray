@@ -558,6 +558,93 @@ fn get_physical_gateway_for_dns() -> Option<String> {
     get_physical_network_info().and_then(|info| info.gateway_ip)
 }
 
+/// Returns true if any active physical (non-TUN, non-virtual) network adapter currently carries
+/// a global IPv6 default route (`::/0`). Used so IPv4-only PCs never get a synthetic IPv6
+/// Wintun address or 100+ split IPv6 routes that trigger Happy Eyeballs stalls.
+#[cfg(target_os = "windows")]
+pub fn has_physical_global_ipv6_route() -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfEntry2, GetIpForwardTable2, MIB_IF_ROW2, MIB_IPFORWARD_TABLE2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::AF_INET6;
+
+    let mut table_ptr: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+    let status = unsafe { GetIpForwardTable2(AF_INET6 as u16, &mut table_ptr) };
+    if status != 0 || table_ptr.is_null() {
+        return false;
+    }
+
+    let mut found = false;
+    unsafe {
+        let count = (*table_ptr).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
+        for row in rows {
+            if row.DestinationPrefix.PrefixLength != 0 {
+                continue;
+            }
+            let mut if_row: MIB_IF_ROW2 = std::mem::zeroed();
+            if_row.InterfaceLuid = row.InterfaceLuid;
+            if GetIfEntry2(&mut if_row) != 0 {
+                continue;
+            }
+            if if_row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            if if_row.Type == 24 || if_row.Type == 131 {
+                continue;
+            }
+            let alias = utf16_cstr_to_string(&if_row.Alias);
+            let desc = utf16_cstr_to_string(&if_row.Description);
+            if alias.is_empty() || is_virtual_or_vpn_interface(&alias, &desc) {
+                continue;
+            }
+            found = true;
+            break;
+        }
+        FreeMibTable(table_ptr as *const _);
+    }
+    found
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn has_physical_global_ipv6_route() -> bool {
+    true
+}
+
+static SERVER_IP_CACHE: once_cell::sync::Lazy<
+    std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+const SERVER_IP_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn get_cached_server_ip(host: &str) -> Option<String> {
+    let key = host.trim().to_ascii_lowercase();
+    let cache = SERVER_IP_CACHE.lock().ok()?;
+    let (ip, ts) = cache.get(&key)?;
+    if ts.elapsed() < SERVER_IP_CACHE_TTL {
+        Some(ip.clone())
+    } else {
+        None
+    }
+}
+
+fn cache_server_ip(host: &str, ip: &str) {
+    if host.trim().is_empty() || !is_ip_address(ip) {
+        return;
+    }
+    if let Ok(mut cache) = SERVER_IP_CACHE.lock() {
+        if cache.len() > 512 {
+            let cutoff = SERVER_IP_CACHE_TTL;
+            cache.retain(|_, (_, ts)| ts.elapsed() < cutoff);
+        }
+        cache.insert(
+            host.trim().to_ascii_lowercase(),
+            (ip.to_string(), std::time::Instant::now()),
+        );
+    }
+}
+
 pub fn get_physical_interface_name() -> Option<String> {
     get_physical_network_info().map(|info| info.interface_alias)
 }
@@ -575,23 +662,50 @@ fn resolve_host_ipv4_via_udp(host: &str, dns_ip: &str) -> Option<String> {
 }
 
 /// Resolves a proxy server hostname to an IPv4 address quickly and safely.
-/// Queries the physical LAN gateway over UDP/53 first so resolution bypasses Wintun
-/// (even during test pings while TUN is active) and avoids ISP UDP-53 throttling to 8.8.8.8.
+/// - Returns instantly from the in-memory 5-minute cache when already resolved (e.g. via latency tests).
+/// - In TUN mode, races LAN gateway UDP/53 and OS `ToSocketAddrs` in parallel so switching servers
+///   while `vxray-tun.exe` (`strict_route: true`) blocks non-TUN UDP/53 via Windows WFP never stalls
+///   for 900 ms before falling back.
+/// - Outside TUN mode, queries the physical LAN gateway over UDP/53 first (~5 ms).
 fn resolve_server_host_ip(host: &str, port: u16, tun_mode: bool) -> String {
     if is_ip_address(host) {
         return host.to_string();
     }
-    if let Some(gw) = get_physical_gateway_for_dns() {
-        if let Some(ip) = resolve_host_ipv4_via_udp(host, &gw) {
-            return ip;
+    if let Some(cached) = get_cached_server_ip(host) {
+        return cached;
+    }
+
+    let gw = get_physical_gateway_for_dns();
+    if !tun_mode {
+        if let Some(gw_ip) = gw.as_deref() {
+            if let Some(ip) = resolve_host_ipv4_via_udp(host, gw_ip) {
+                cache_server_ip(host, &ip);
+                return ip;
+            }
         }
     }
 
-    let host_owned = host.to_string();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+
+    // In TUN mode, race direct LAN UDP/53 against OS resolver in parallel.
+    // On cold TUN start (WFP not active yet) UDP/53 wins in ~5ms; on warm TUN switch
+    // (WFP blocks UDP/53 for non-tun processes) OS resolver wins via the live tunnel in ~50ms.
+    let mut pending = 1usize;
+    if tun_mode {
+        if let Some(gw_ip) = gw {
+            let host_udp = host.to_string();
+            let tx_udp = tx.clone();
+            pending += 1;
+            std::thread::spawn(move || {
+                let _ = tx_udp.send(resolve_host_ipv4_via_udp(&host_udp, &gw_ip));
+            });
+        }
+    }
+
+    let host_os = host.to_string();
     std::thread::spawn(move || {
         use std::net::ToSocketAddrs;
-        let resolved = (host_owned.as_str(), port).to_socket_addrs().ok().and_then(|iter| {
+        let resolved = (host_os.as_str(), port).to_socket_addrs().ok().and_then(|iter| {
             let addrs: Vec<std::net::SocketAddr> = iter.collect();
             addrs
                 .iter()
@@ -601,15 +715,29 @@ fn resolve_server_host_ip(host: &str, port: u16, tun_mode: bool) -> String {
         });
         let _ = tx.send(resolved);
     });
-    let timeout = if tun_mode {
-        std::time::Duration::from_millis(1800)
-    } else {
-        std::time::Duration::from_millis(3000)
-    };
-    rx.recv_timeout(timeout)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| host.to_string())
+
+    let deadline = std::time::Instant::now()
+        + if tun_mode {
+            std::time::Duration::from_millis(1800)
+        } else {
+            std::time::Duration::from_millis(3000)
+        };
+
+    for _ in 0..pending {
+        let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(rem) {
+            Ok(Some(ip)) if is_ip_address(&ip) => {
+                cache_server_ip(host, &ip);
+                return ip;
+            }
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+
+    host.to_string()
 }
 
 pub fn is_ip_address(addr: &str) -> bool {
@@ -3088,10 +3216,42 @@ pub fn generate_config(
         .and_then(|s| s.as_str())
         .map(|s| resolve_server_host_ip(s, server_port, tun_mode));
 
-    // Do NOT overwrite proxy["server"] with the resolved IP.
-    // Sing-box must resolve the proxy domain itself using dns_bootstrap (direct detour)
-    // so it picks the optimal CDN edge for the user's location and never breaks even if
-    // the user's PC local DNS is an anti-sanction resolver.
+    // In TUN mode, substitute the resolved IPv4 into `proxy["server"]` while preserving TLS SNI
+    // and WS/HTTP Host headers as the original domain. When switching servers while `vxray-tun.exe`
+    // stays alive (`reuse_tun = true`) with `strict_route: true`, Windows WFP drops outbound UDP/53
+    // from non-TUN processes (`sing-box.exe`), which otherwise deadlocks domain-based server dials.
+    if tun_mode && !proxy_server_domain.is_empty() && !is_ip_address(&proxy_server_domain) {
+        if let Some(resolved_ip) = proxy_ip.as_deref().filter(|ip| is_ip_address(ip)) {
+            if let Some(tls) = proxy.get_mut("tls").and_then(|v| v.as_object_mut()) {
+                let tls_enabled = tls.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                let has_sni = tls
+                    .get("server_name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if tls_enabled && !has_sni {
+                    tls.insert("server_name".to_string(), json!(proxy_server_domain));
+                }
+            }
+            if let Some(tr) = proxy.get_mut("transport").and_then(|v| v.as_object_mut()) {
+                let t_type = tr.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if matches!(t_type, "ws" | "http" | "httpupgrade") {
+                    let headers = tr.entry("headers").or_insert_with(|| json!({}));
+                    if let Some(hobj) = headers.as_object_mut() {
+                        let has_host = hobj
+                            .iter()
+                            .any(|(k, v)| k.eq_ignore_ascii_case("host") && v.as_str().map(|s| !s.is_empty()).unwrap_or(false));
+                        if !has_host {
+                            hobj.insert("Host".to_string(), json!(proxy_server_domain));
+                        }
+                    }
+                }
+            }
+            if let Some(obj) = proxy.as_object_mut() {
+                obj.insert("server".to_string(), json!(resolved_ip));
+            }
+        }
+    }
 
     let sb_remote = settings.map(|s| s.remote_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://1.1.1.1/dns-query").to_string();
     let raw_sb_local = settings.map(|s| s.local_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("local");
@@ -3225,6 +3385,31 @@ pub fn generate_tun_config(
     local_dns: String,
     settings: Option<&crate::core::settings::Settings>,
 ) -> Value {
+    let enable_strict_ipv6 = strict_route && has_physical_global_ipv6_route();
+    generate_tun_config_with_ipv6(
+        port,
+        link,
+        exact_ip,
+        is_xray,
+        strict_route,
+        enable_strict_ipv6,
+        remote_dns,
+        local_dns,
+        settings,
+    )
+}
+
+fn generate_tun_config_with_ipv6(
+    port: u16,
+    link: &str,
+    exact_ip: Option<String>,
+    is_xray: bool,
+    strict_route: bool,
+    enable_strict_ipv6: bool,
+    remote_dns: String,
+    local_dns: String,
+    settings: Option<&crate::core::settings::Settings>,
+) -> Value {
     // Sanitize DNS for TUN mode:
     // - remote_dns: used for proxied traffic (detour: proxy)
     // - local_dns_servers: the user's actual Windows/PC local DNS (or custom setting) for bypassed sites & apps
@@ -3311,7 +3496,7 @@ pub fn generate_tun_config(
         "240.0.0.0/4",
         "255.255.255.255/32",
     ];
-    if strict_route {
+    if enable_strict_ipv6 {
         private_cidrs.extend(["::1/128", "fe80::/10", "fc00::/7"]);
     }
     route_rules.push(json!({
@@ -3327,9 +3512,11 @@ pub fn generate_tun_config(
         route_rules.push(json!({"domain": [domain.clone()], "outbound": "direct"}));
     }
 
-    // When Strict Route is enabled, capture IPv6 on Wintun and block all global IPv6 egress
-    // so browsers/apps cannot leak the user's real IPv6 address outside the IPv4 VPN tunnel.
-    if strict_route {
+    // When Strict Route is enabled on a host that actually has a physical IPv6 default route,
+    // capture global IPv6 on Wintun and block egress so real IPv6 addresses cannot leak outside
+    // the IPv4 VPN tunnel. On IPv4-only hosts, stay IPv4-only (exact v2.2 behavior) so Windows
+    // never creates a synthetic IPv6 route or stalls Happy Eyeballs probes.
+    if enable_strict_ipv6 {
         route_rules.push(json!({
             "ip_cidr": ["::/0"],
             "outbound": "block"
@@ -3375,17 +3562,15 @@ pub fn generate_tun_config(
     // strict_route WFP filters don't intercept the SOCKS connection to the local main core,
     // plus Windows ICS Mobile Hotspot subnet (192.168.137.0/24) so Wi-Fi clients' DHCP/DNS
     // gateway traffic to 192.168.137.1 stays reachable when VPN Hotspot is active.
-    let mut exclude_addrs = vec![
+    // Never add `::1/128` here: sing-box expands a /128 exclusion into 128+ split IPv6 kernel
+    // routes on Windows; loopback ::1 is never captured by Wintun and private_cidrs routes it direct.
+    let exclude_addrs = vec![
         "127.0.0.0/8".to_string(),
         "192.168.137.0/24".to_string(),
     ];
     let mut tun_addrs = vec!["172.19.0.1/30".to_string()];
-    if strict_route {
-        // Assign an IPv6 link address to Wintun so global IPv6 traffic enters the tunnel
-        // and hits the `::/0 -> block` anti-leak rule, while keeping local IPv6 excluded.
+    if enable_strict_ipv6 {
         tun_addrs.push("fdfe:dcba:9876::1/126".to_string());
-        exclude_addrs.push("::1/128".to_string());
-        exclude_addrs.push("fe80::/10".to_string());
     }
 
     let inbounds = vec![json!({
@@ -3538,6 +3723,7 @@ fn pre_resolve_unique_hosts(links: &[String]) -> std::collections::HashMap<Strin
         }
         for h in handles {
             if let Ok((key, Some(ip))) = h.join() {
+                cache_server_ip(&key, &ip);
                 resolved.insert(key, ip);
             }
         }
@@ -4840,27 +5026,35 @@ mod tests {
                 .is_none()
         );
 
-        // 3. TUN IPv6 anti-leak activates ONLY when strict_route=true while keeping mtu:9000 & gvisor
+        // 3. TUN IPv6 anti-leak activates ONLY on dual-stack strict_route hosts without
+        //    flooding route_exclude_address with ::1/128 split routes, while keeping mtu:9000 & gvisor.
         settings.tls_fragment = false;
-        let tun_normal = generate_tun_config(
+        let tun_ipv4_only = generate_tun_config_with_ipv6(
             2080,
             tls_link,
             Some("1.2.3.4".to_string()),
+            true,
             true,
             false,
             "https://8.8.8.8/dns-query".to_string(),
             "local".to_string(),
             Some(&settings),
         );
-        assert_eq!(tun_normal["inbounds"][0]["address"], json!(["172.19.0.1/30"]));
-        assert_eq!(tun_normal["inbounds"][0]["mtu"], 9000);
-        assert_eq!(tun_normal["inbounds"][0]["stack"], "gvisor");
-        assert_eq!(tun_normal["dns"]["servers"][0]["address"], "https://1.1.1.1/dns-query");
+        assert_eq!(tun_ipv4_only["inbounds"][0]["address"], json!(["172.19.0.1/30"]));
+        assert_eq!(tun_ipv4_only["inbounds"][0]["mtu"], 9000);
+        assert_eq!(tun_ipv4_only["inbounds"][0]["stack"], "gvisor");
+        assert_eq!(tun_ipv4_only["dns"]["servers"][0]["address"], "https://1.1.1.1/dns-query");
+        assert!(tun_ipv4_only["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["ip_cidr"] != json!(["::/0"])));
 
-        let tun_strict = generate_tun_config(
+        let tun_strict = generate_tun_config_with_ipv6(
             2080,
             tls_link,
             Some("1.2.3.4".to_string()),
+            true,
             true,
             true,
             "https://8.8.8.8/dns-query".to_string(),
@@ -4875,12 +5069,26 @@ mod tests {
         assert_eq!(tun_strict["inbounds"][0]["stack"], "gvisor");
         let strict_excl = tun_strict["inbounds"][0]["route_exclude_address"].as_array().unwrap();
         assert!(strict_excl.iter().any(|v| v == "192.168.137.0/24"));
-        assert!(strict_excl.iter().any(|v| v == "::1/128"));
-        assert!(strict_excl.iter().any(|v| v == "fe80::/10"));
+        assert!(strict_excl.iter().all(|v| v != "::1/128"), "must not expand ::1/128 into 128+ Windows routes");
         let strict_rules = tun_strict["route"]["rules"].as_array().unwrap();
         assert!(strict_rules
             .iter()
             .any(|r| r["ip_cidr"] == json!(["::/0"]) && r["outbound"] == "block"));
+
+        // 3b. In TUN mode, sing-box proxy["server"] substitutes cached/resolved IPv4 while keeping SNI/Host
+        cache_server_ip("test-tun-sb.example.com", "203.0.113.55");
+        let sb_ws_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@test-tun-sb.example.com:443?encryption=none&security=tls&type=ws&path=%2Fws#TunSB";
+        let (sb_tun_cfg, sb_tun_ip, sb_is_xray) =
+            generate_config(sb_ws_link, 2080, Some(&settings), true).expect("sb tun cfg");
+        assert!(!sb_is_xray);
+        assert_eq!(sb_tun_ip.as_deref(), Some("203.0.113.55"));
+        assert_eq!(sb_tun_cfg["outbounds"][0]["server"], "203.0.113.55");
+        assert_eq!(sb_tun_cfg["outbounds"][0]["tls"]["server_name"], "test-tun-sb.example.com");
+        assert_eq!(sb_tun_cfg["outbounds"][0]["transport"]["headers"]["Host"], "test-tun-sb.example.com");
+        // In Proxy mode, server stays original domain
+        let (sb_proxy_cfg, _, _) =
+            generate_config(sb_ws_link, 2080, Some(&settings), false).expect("sb proxy cfg");
+        assert_eq!(sb_proxy_cfg["outbounds"][0]["server"], "test-tun-sb.example.com");
 
         // 4. Validate BOTH generated configs against the REAL bundled xray.exe & sing-box.exe
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

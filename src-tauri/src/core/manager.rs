@@ -30,6 +30,7 @@ pub struct CoreManager {
     pub test_process: Option<std::process::Child>,
     pub tun_process: Option<std::process::Child>,
     pub tracker_process: Option<std::process::Child>,
+    pub last_tracker_config: Option<String>,
 }
 
 #[cfg(windows)]
@@ -74,6 +75,7 @@ impl CoreManager {
             test_process: None,
             tun_process: None,
             tracker_process: None,
+            last_tracker_config: None,
         }
     }
 
@@ -587,8 +589,9 @@ impl CoreManager {
         if !self.data_dir.exists() {
             let _ = std::fs::create_dir_all(&self.data_dir);
         }
+        let config_str = config.to_string();
         let config_path = self.data_dir.join("tracker_config.json");
-        std::fs::write(&config_path, config.to_string()).map_err(|e| e.to_string())?;
+        std::fs::write(&config_path, &config_str).map_err(|e| e.to_string())?;
 
         let tracker_name = format!("stat-tracker{}", EXE_EXT);
         let exe_path = self.data_dir.join(&tracker_name);
@@ -612,10 +615,12 @@ impl CoreManager {
         let child = spawn_cmd(cmd).map_err(|e| e.to_string())?;
 
         self.tracker_process = Some(child);
+        self.last_tracker_config = Some(config_str);
         Ok(())
     }
 
     pub fn take_tracker_process(&mut self) -> Option<std::process::Child> {
+        self.last_tracker_config = None;
         self.tracker_process.take()
     }
 }

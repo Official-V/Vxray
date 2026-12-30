@@ -974,6 +974,12 @@ pub async fn update_subscription(
 
 #[cfg(target_os = "windows")]
 fn get_default_gateway() -> Option<String> {
+    // Fast native Win32 IpHelper lookup (< 0.5 ms, no subprocess)
+    if let Some(gw) = crate::core::config::get_physical_network_info().and_then(|n| n.gateway_ip) {
+        if gw != "172.19.0.1" && gw != "127.0.0.1" {
+            return Some(gw);
+        }
+    }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let output = std::process::Command::new("route")
@@ -1009,65 +1015,103 @@ pub async fn connect(
     settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
 ) -> Result<(), String> {
     let port = 2080;
-    let (config, exact_ip, is_xray, strict_route, remote_dns, local_dns, settings_clone) = {
-        let s = settings.lock().unwrap();
-        let (cfg, ip, xray) = crate::core::config::generate_config(&link, port, Some(&s.settings), tun_mode)?;
-        (cfg, ip, xray, s.settings.strict_route, s.settings.remote_dns.clone(), s.settings.local_dns.clone(), s.settings.clone())
-    };
-
     if tun_mode && !crate::core::manager::CoreManager::is_admin() {
         return Err("Administrator privileges required for TUN mode".into());
     }
 
+    // Clone settings out of the mutex BEFORE generating config / doing DNS resolution
+    // so UI commands never block behind network I/O.
+    let settings_clone = { settings.lock().unwrap().settings.clone() };
+    let strict_route = settings_clone.strict_route;
+    let remote_dns = settings_clone.remote_dns.clone();
+    let local_dns = settings_clone.local_dns.clone();
+
+    let (mut config, mut exact_ip, mut is_xray) = {
+        let link_for_gen = link.clone();
+        let settings_for_gen = settings_clone.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::core::config::generate_config(&link_for_gen, port, Some(&settings_for_gen), tun_mode)
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    };
+
     let want_reuse_tun = tun_mode && reuse_tun.unwrap_or(false);
+    // If we tried to keep TUN alive while switching servers, verify the new server's IP
+    // actually resolved. If the old VPN tunnel was dead and WFP blocked UDP/53 so DNS failed,
+    // automatically drop and recreate TUN so we can resolve via physical LAN DNS cleanly.
+    let resolved_to_ip = exact_ip
+        .as_deref()
+        .map(|ip| ip.parse::<std::net::IpAddr>().is_ok())
+        .unwrap_or(false);
+    let needs_tun_dns_recovery = want_reuse_tun && !resolved_to_ip;
+    let effective_reuse_tun = want_reuse_tun && !needs_tun_dns_recovery;
+
+    let desired_tracker_cfg = if is_xray {
+        Some(crate::core::config::generate_tracker_config(
+            port,
+            Some(&settings_clone),
+            tun_mode,
+        ))
+    } else {
+        None
+    };
+    let desired_tracker_str = desired_tracker_cfg.as_ref().map(|v| v.to_string());
+
     let mut old_tracker = None;
     let old_tun;
     let old_core;
     let mut start_new_tun = false;
+    let old_ip_for_route;
     {
         let mut c = core.lock().unwrap();
-        let old_ip = c.current_server_ip.clone();
+        old_ip_for_route = c.current_server_ip.clone();
         c.current_server_ip = exact_ip.clone();
         old_core = c.take_core_process();
-        // Restart stat-tracker unless we are doing a zero-drop TUN server switch (`want_reuse_tun`),
-        // so Proxy Mode routing/app-rule edits and TUN toggles immediately apply to Xray sessions too.
-        if !is_xray || !want_reuse_tun {
+        // Keep `stat-tracker` warm across Xray connects/switches in BOTH TUN and Proxy modes
+        // whenever its routing/DNS config is unchanged; restart immediately if rules/mode changed.
+        if !is_xray
+            || !c.is_tracker_running()
+            || c.last_tracker_config.as_deref() != desired_tracker_str.as_deref()
+        {
             old_tracker = c.take_tracker_process();
         }
 
         if tun_mode {
-            c.clear_system_proxy();
-            // Keep the Wintun virtual adapter alive when ONLY switching servers (`reuse_tun = true`)
-            // and the TUN sidecar is already healthy. Any routing/DNS/core setting change passes
-            // `reuse_tun = false` so the virtual adapter is torn down and recreated with fresh rules.
-            if want_reuse_tun && c.is_tun_alive() {
+            // Keep the Wintun virtual adapter alive when ONLY switching servers (`effective_reuse_tun`)
+            // and the TUN sidecar is already healthy. Any routing/DNS/core setting change (or dead-TUN
+            // DNS recovery) tears down and recreates Wintun with fresh rules.
+            if effective_reuse_tun && c.is_tun_alive() {
                 old_tun = None;
                 start_new_tun = false;
             } else {
+                c.clear_system_proxy();
                 old_tun = c.take_tun_process();
                 start_new_tun = true;
             }
 
             #[cfg(target_os = "windows")]
-            if let Some(gw) = get_default_gateway() {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                if let Some(new_ip) = &exact_ip {
-                    if new_ip.parse::<std::net::Ipv4Addr>().is_ok() {
-                        let _ = std::process::Command::new("route")
-                            .creation_flags(CREATE_NO_WINDOW)
-                            .args(["add", new_ip, "mask", "255.255.255.255", &gw])
-                            .output();
+            if !needs_tun_dns_recovery {
+                if let Some(gw) = get_default_gateway() {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x08000000;
+                    if let Some(new_ip) = &exact_ip {
+                        if new_ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                            let _ = std::process::Command::new("route")
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .args(["add", new_ip, "mask", "255.255.255.255", &gw])
+                                .output();
+                        }
                     }
-                }
-                if let Some(old) = old_ip {
-                    if old.parse::<std::net::Ipv4Addr>().is_ok()
-                        && exact_ip.as_deref() != Some(old.as_str())
-                    {
-                        let _ = std::process::Command::new("route")
-                            .creation_flags(CREATE_NO_WINDOW)
-                            .args(["delete", &old])
-                            .output();
+                    if let Some(old) = &old_ip_for_route {
+                        if old.parse::<std::net::Ipv4Addr>().is_ok()
+                            && exact_ip.as_deref() != Some(old.as_str())
+                        {
+                            let _ = std::process::Command::new("route")
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .args(["delete", old])
+                                .output();
+                        }
                     }
                 }
             }
@@ -1078,11 +1122,11 @@ pub async fn connect(
             {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
-                if let Some(old) = old_ip {
+                if let Some(old) = &old_ip_for_route {
                     if old.parse::<std::net::Ipv4Addr>().is_ok() {
                         let _ = std::process::Command::new("route")
                             .creation_flags(CREATE_NO_WINDOW)
-                            .args(["delete", &old])
+                            .args(["delete", old])
                             .output();
                     }
                 }
@@ -1131,6 +1175,46 @@ pub async fn connect(
     })
     .await;
 
+    // Dead-TUN DNS recovery: now that the old `vxray-tun.exe` (and its WFP port-53 filter) is gone,
+    // re-resolve the new server via fast physical LAN UDP/53 and install its /32 host route.
+    if needs_tun_dns_recovery {
+        let link_for_gen = link.clone();
+        let settings_for_gen = settings_clone.clone();
+        if let Ok(Ok((fresh_cfg, fresh_ip, fresh_is_xray))) = tokio::task::spawn_blocking(move || {
+            crate::core::config::generate_config(&link_for_gen, port, Some(&settings_for_gen), tun_mode)
+        })
+        .await
+        {
+            config = fresh_cfg;
+            exact_ip = fresh_ip;
+            is_xray = fresh_is_xray;
+            core.lock().unwrap().current_server_ip = exact_ip.clone();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(gw) = get_default_gateway() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            if let Some(new_ip) = &exact_ip {
+                if new_ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                    let _ = std::process::Command::new("route")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args(["add", new_ip, "mask", "255.255.255.255", &gw])
+                        .output();
+                }
+            }
+            if let Some(old) = &old_ip_for_route {
+                if old.parse::<std::net::Ipv4Addr>().is_ok()
+                    && exact_ip.as_deref() != Some(old.as_str())
+                {
+                    let _ = std::process::Command::new("route")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args(["delete", old])
+                        .output();
+                }
+            }
+        }
+    }
+
     // Step 1: Start the main core (and Xray stat-tracker) FIRST, before attaching TUN.
     // Waiting for port 2080 (and 2081 for Xray) to bind BEFORE launching vxray-tun.exe
     // eliminates the cold-connect race where Wintun grabs the default route before the
@@ -1140,18 +1224,20 @@ pub async fn connect(
         c.start_core(config)?;
 
         if is_xray && !c.is_tracker_running() {
-            let tracker_config = crate::core::config::generate_tracker_config(
-                port,
-                Some(&settings_clone),
-                tun_mode,
-            );
+            let tracker_config = desired_tracker_cfg.unwrap_or_else(|| {
+                crate::core::config::generate_tracker_config(
+                    port,
+                    Some(&settings_clone),
+                    tun_mode,
+                )
+            });
             c.start_tracker_core(tracker_config)?;
         }
     }
 
     // Step 2: Wait for the main core (and tracker on port 2080 for Xray) to bind (up to 4s).
     let mut ports_ready = false;
-    for _ in 0..100 {
+    for _ in 0..260 {
         let ready = if is_xray {
             std::net::TcpStream::connect(("127.0.0.1", port + 1)).is_ok()
                 && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
@@ -1166,7 +1252,7 @@ pub async fn connect(
         if !core.lock().unwrap().is_main_core_alive() {
             return Err("Connection aborted by user".to_string());
         }
-        tokio::time::sleep(tokio::time::Duration::from_millis(40)).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
     }
 
     if !ports_ready {
@@ -1181,8 +1267,8 @@ pub async fn connect(
             return Err("Connection aborted by user".to_string());
         }
         if tun_mode {
-            c.clear_system_proxy();
             if start_new_tun || !c.is_tun_alive() {
+                c.clear_system_proxy();
                 let tun_config = generate_tun_config(
                     port,
                     &link,

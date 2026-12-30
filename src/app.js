@@ -3436,12 +3436,13 @@ async function handleGlobalPasteShortcut() {
 
 
 function escapeHtml(str) {
-  return String(str || '')
+  return String(str == null ? '' : str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/'/g, '&#39;')
+    .replace(/`/g, '&#96;');
 }
 
 function computeExpireInfo(expireTs) {
@@ -3589,8 +3590,6 @@ async function refreshSubscriptions() {
       const pings = sub.stats?.ping_history || [];
       const avgPing = pings.length > 0 ? Math.round(pings.reduce((a, b) => a + b, 0) / pings.length) + ' ms' : '- ms';
 
-      const serializedSub = JSON.stringify(sub).replace(/"/g, '&quot;');
-
       card.innerHTML = `
         <div class="sub-card-header">
           <div class="sub-card-title-group">
@@ -3602,16 +3601,16 @@ async function refreshSubscriptions() {
             </div>
           </div>
           <div class="sub-card-actions">
-            <button class="sub-act-btn btn-update" id="sub-update-btn-${hash}" title="${t('subs.tooltip.update_now')}" onclick="updateSingleSubscriptionCard('${url}', this)">
+            <button type="button" class="sub-act-btn btn-update" id="sub-update-btn-${hash}" title="${escapeHtml(t('subs.tooltip.update_now'))}">
               <svg class="sub-act-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
             </button>
-            <button class="sub-act-btn btn-stats-toggle" id="sub-stats-toggle-${hash}" title="${t('subs.tooltip.analytics')}" onclick="toggleCardStats('${url}', this)">
+            <button type="button" class="sub-act-btn btn-stats-toggle" id="sub-stats-toggle-${hash}" title="${escapeHtml(t('subs.tooltip.analytics'))}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"></path></svg>
             </button>
-            <button class="sub-act-btn btn-edit" title="${t('modal.edit_sub.title')}" onclick='openEditSubModal("${url}", ${serializedSub})'>
+            <button type="button" class="sub-act-btn btn-edit" title="${escapeHtml(t('modal.edit_sub.title'))}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
             </button>
-            <button class="sub-act-btn btn-delete" title="${t('subs.tooltip.delete')}" onclick="deleteSubscriptionFromTab('${url}')">
+            <button type="button" class="sub-act-btn btn-delete" title="${escapeHtml(t('subs.tooltip.delete'))}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
             </button>
           </div>
@@ -3619,7 +3618,7 @@ async function refreshSubscriptions() {
 
         <div class="sub-card-body">
           ${quotaHtml}
-          <div class="sub-url-row" onclick="copySubUrlRow(this)" title="${t('subs.tooltip.copy_url')}">
+          <div class="sub-url-row" title="${escapeHtml(t('subs.tooltip.copy_url'))}">
             <svg class="sub-url-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
             <span class="sub-url-text">${escapeHtml(url)}</span>
             <span class="sub-copy-hint">${t('subs.copy_hint')}</span>
@@ -3669,6 +3668,19 @@ async function refreshSubscriptions() {
           </div>
         </div>
       `;
+
+      // Bind handlers via DOM closures instead of inline onclick string interpolation
+      // so untrusted remote profile titles, URLs, or announcements can never inject JS.
+      const btnUpdate = card.querySelector('.btn-update');
+      if (btnUpdate) btnUpdate.addEventListener('click', () => updateSingleSubscriptionCard(url, btnUpdate));
+      const btnStats = card.querySelector('.btn-stats-toggle');
+      if (btnStats) btnStats.addEventListener('click', () => toggleCardStats(url, btnStats));
+      const btnEdit = card.querySelector('.btn-edit');
+      if (btnEdit) btnEdit.addEventListener('click', () => openEditSubModal(url, sub));
+      const btnDelete = card.querySelector('.btn-delete');
+      if (btnDelete) btnDelete.addEventListener('click', () => deleteSubscriptionFromTab(url));
+      const urlRow = card.querySelector('.sub-url-row');
+      if (urlRow) urlRow.addEventListener('click', () => copySubUrlRow(urlRow));
 
       listEl.appendChild(card);
     });
@@ -6611,18 +6623,22 @@ function renderRulesInto(rules, listId, KNOWN_ACTIONS, action) {
     item.innerHTML = `
       <div style="display: flex; align-items: center; gap: 8px; flex: 1; overflow: hidden;">
         <span class="routing-rule-pattern" style="${patternStyle}">${escapeHtml(rule.pattern)}</span>
-        <span class="routing-rule-action ${rule.action}" style="${!isEnabled ? 'opacity: 0.4;' : ''}">${actionHtml}</span>
+        <span class="routing-rule-action ${escapeHtml(rule.action)}" style="${!isEnabled ? 'opacity: 0.4;' : ''}">${actionHtml}</span>
       </div>
       <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
-        <label class="toggle-switch" style="transform: scale(0.65); margin: 0;" title="${t('routing.rule.toggle')}">
-          <input type="checkbox" onchange="handleToggleRoutingRule('${rule.id}', this.checked)" ${isEnabled ? 'checked' : ''}>
+        <label class="toggle-switch" style="transform: scale(0.65); margin: 0;" title="${escapeHtml(t('routing.rule.toggle'))}">
+          <input type="checkbox" class="routing-rule-toggle-input" ${isEnabled ? 'checked' : ''}>
           <span class="toggle-slider"></span>
         </label>
-        <button class="routing-rule-delete" onclick="handleDeleteRoutingRule('${rule.id}')" title="${t('routing.rule.delete')}">
+        <button type="button" class="routing-rule-delete" title="${escapeHtml(t('routing.rule.delete'))}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
     `;
+    const toggleInput = item.querySelector('.routing-rule-toggle-input');
+    if (toggleInput) toggleInput.addEventListener('change', () => handleToggleRoutingRule(rule.id, toggleInput.checked));
+    const delBtn = item.querySelector('.routing-rule-delete');
+    if (delBtn) delBtn.addEventListener('click', () => handleDeleteRoutingRule(rule.id));
     listEl.appendChild(item);
   });
 }
@@ -6662,15 +6678,19 @@ function renderProcessRulesInto(rules, listId, mode) {
         </span>
       </div>
       <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
-        <label class="toggle-switch" style="transform: scale(0.65); margin: 0;" title="${t('routing.rule.toggle')}">
-          <input type="checkbox" onchange="handleToggleRoutingRule('${rule.id}', this.checked)" ${isEnabled ? 'checked' : ''}>
+        <label class="toggle-switch" style="transform: scale(0.65); margin: 0;" title="${escapeHtml(t('routing.rule.toggle'))}">
+          <input type="checkbox" class="routing-rule-toggle-input" ${isEnabled ? 'checked' : ''}>
           <span class="toggle-slider"></span>
         </label>
-        <button class="routing-rule-delete" onclick="handleDeleteRoutingRule('${rule.id}')" title="${t('routing.rule.delete')}">
+        <button type="button" class="routing-rule-delete" title="${escapeHtml(t('routing.rule.delete'))}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
     `;
+    const toggleInput = item.querySelector('.routing-rule-toggle-input');
+    if (toggleInput) toggleInput.addEventListener('change', () => handleToggleRoutingRule(rule.id, toggleInput.checked));
+    const delBtn = item.querySelector('.routing-rule-delete');
+    if (delBtn) delBtn.addEventListener('click', () => handleDeleteRoutingRule(rule.id));
     listEl.appendChild(item);
   });
 }

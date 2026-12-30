@@ -3,14 +3,20 @@ use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Value};
 use url::Url;
 
-/// Sanitize remote DNS: reject Cloudflare 1.1.1.1 (intercepted by Iranian ISPs with HTTP 301)
-/// and "local" (causes TUN DNS loop). Falls back to Google DoH.
+/// Sanitize remote DNS: reject empty or `"local"` (which would loop in TUN) and fall back to
+/// Google DoH (`https://8.8.8.8/dns-query`), while respecting explicit user DNS choices.
 fn sanitize_remote_dns(dns: &str) -> String {
     let dns = dns.trim();
-    if dns.is_empty() || dns == "local" || dns.contains("8.8.8.8") {
-        return "https://1.1.1.1/dns-query".to_string();
+    if dns.is_empty() || dns.eq_ignore_ascii_case("local") {
+        return "https://8.8.8.8/dns-query".to_string();
     }
-    if !dns.starts_with("http") && !dns.starts_with("tcp") && !dns.starts_with("tls") && dns.parse::<std::net::IpAddr>().is_ok() {
+    if !dns.starts_with("http")
+        && !dns.starts_with("tcp")
+        && !dns.starts_with("tls")
+        && !dns.starts_with("quic")
+        && !dns.starts_with("udp")
+        && dns.parse::<std::net::IpAddr>().is_ok()
+    {
         return format!("https://{}/dns-query", dns);
     }
     dns.to_string()
@@ -3093,7 +3099,7 @@ pub fn generate_config(
     // so it picks the optimal CDN edge for the user's location and never breaks even if
     // the user's PC local DNS is an anti-sanction resolver.
 
-    let sb_remote = settings.map(|s| s.remote_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("https://1.1.1.1/dns-query").to_string();
+    let sb_remote = sanitize_remote_dns(settings.map(|s| s.remote_dns.as_str()).unwrap_or(""));
     let raw_sb_local = settings.map(|s| s.local_dns.as_str()).filter(|s| !s.is_empty()).unwrap_or("local");
     let local_dns_servers = resolve_local_dns_servers(raw_sb_local);
     // Always resolve `"local"` to the active physical adapter's actual DNS IP (never sing-box's
@@ -3293,25 +3299,29 @@ pub fn generate_tun_config(
     // All custom routing (ads, iran, user rules) is handled by the MAIN proxy core.
     // The TUN sidecar only needs to bypass private IPs, the proxy itself, and forward the rest.
 
+    let mut private_cidrs = vec![
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
+        "192.88.99.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
+        "255.255.255.255/32",
+    ];
+    if strict_route {
+        private_cidrs.extend(["::1/128", "fe80::/10", "fc00::/7"]);
+    }
     route_rules.push(json!({
-        "ip_cidr": [
-            "0.0.0.0/8",
-            "10.0.0.0/8",
-            "100.64.0.0/10",
-            "127.0.0.0/8",
-            "169.254.0.0/16",
-            "172.16.0.0/12",
-            "192.0.0.0/24",
-            "192.0.2.0/24",
-            "192.88.99.0/24",
-            "192.168.0.0/16",
-            "198.18.0.0/15",
-            "198.51.100.0/24",
-            "203.0.113.0/24",
-            "224.0.0.0/4",
-            "240.0.0.0/4",
-            "255.255.255.255/32"
-        ],
+        "ip_cidr": private_cidrs,
         "outbound": "direct"
     }));
 
@@ -3321,6 +3331,15 @@ pub fn generate_tun_config(
     }
     if let Some(domain) = &server_domain {
         route_rules.push(json!({"domain": [domain.clone()], "outbound": "direct"}));
+    }
+
+    // When Strict Route is enabled, capture IPv6 on Wintun and block all global IPv6 egress
+    // so browsers/apps cannot leak the user's real IPv6 address outside the IPv4 VPN tunnel.
+    if strict_route {
+        route_rules.push(json!({
+            "ip_cidr": ["::/0"],
+            "outbound": "block"
+        }));
     }
 
     if let Some(s) = settings {
@@ -3362,18 +3381,24 @@ pub fn generate_tun_config(
     // strict_route WFP filters don't intercept the SOCKS connection to the local main core,
     // plus Windows ICS Mobile Hotspot subnet (192.168.137.0/24) so Wi-Fi clients' DHCP/DNS
     // gateway traffic to 192.168.137.1 stays reachable when VPN Hotspot is active.
-    let exclude_addrs = vec![
+    let mut exclude_addrs = vec![
         "127.0.0.0/8".to_string(),
         "192.168.137.0/24".to_string(),
     ];
+    let mut tun_addrs = vec!["172.19.0.1/30".to_string()];
+    if strict_route {
+        // Assign an IPv6 link address to Wintun so global IPv6 traffic enters the tunnel
+        // and hits the `::/0 -> block` anti-leak rule, while keeping local IPv6 excluded.
+        tun_addrs.push("fdfe:dcba:9876::1/126".to_string());
+        exclude_addrs.push("::1/128".to_string());
+        exclude_addrs.push("fe80::/10".to_string());
+    }
 
     let inbounds = vec![json!({
         "type": "tun",
         "tag": "tun-in",
         "interface_name": "Vxray",
-        "address": [
-            "172.19.0.1/30"
-        ],
+        "address": tun_addrs,
         "mtu": 9000,
         "auto_route": true,
         "strict_route": strict_route,
@@ -4022,7 +4047,7 @@ pub fn generate_xray_config(
 ) -> Option<(Value, String)> {
     let net_info = get_physical_network_info();
     let physical_iface = net_info.as_ref().map(|n| n.interface_alias.as_str());
-    let (proxy_outbound, proxy_ip) =
+    let (mut proxy_outbound, proxy_ip) =
         build_xray_proxy_outbound(link, "proxy", true, tun_mode, physical_iface)?;
 
     let direct_outbound = if let Some(iface) = physical_iface {
@@ -4040,9 +4065,64 @@ pub fn generate_xray_config(
         })
     };
 
+    // Real Xray TLS Fragmentation: only when enabled in Advanced Settings AND the active
+    // server uses a TCP-based TLS/Reality transport. The `fragment` freedom outbound binds
+    // `sockopt.interface` in TUN mode so fragmented ClientHello packets bypass Wintun cleanly.
+    let want_tls_fragment = settings.map_or(false, |s| s.tls_fragment);
+    let mut fragment_outbound: Option<Value> = None;
+    if want_tls_fragment {
+        let sec = proxy_outbound
+            .get("streamSettings")
+            .and_then(|ss| ss.get("security"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let net = proxy_outbound
+            .get("streamSettings")
+            .and_then(|ss| ss.get("network"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("tcp");
+        let supports_tls_frag = matches!(sec, "tls" | "reality")
+            && matches!(
+                net,
+                "tcp" | "raw" | "ws" | "grpc" | "httpupgrade" | "xhttp" | "splithttp"
+            );
+        if supports_tls_frag {
+            if let Some(ss) = proxy_outbound
+                .get_mut("streamSettings")
+                .and_then(|v| v.as_object_mut())
+            {
+                let sockopt = ss.entry("sockopt").or_insert_with(|| json!({}));
+                if let Some(so) = sockopt.as_object_mut() {
+                    so.insert("dialerProxy".to_string(), json!("fragment"));
+                }
+            }
+            let mut frag_sockopt = json!({ "tcpNoDelay": true });
+            if tun_mode {
+                if let Some(iface) = physical_iface {
+                    frag_sockopt["interface"] = json!(iface);
+                }
+            }
+            fragment_outbound = Some(json!({
+                "protocol": "freedom",
+                "tag": "fragment",
+                "settings": {
+                    "domainStrategy": "UseIPv4",
+                    "fragment": {
+                        "packets": "tlshello",
+                        "length": "100-200",
+                        "interval": "10-20"
+                    }
+                },
+                "streamSettings": {
+                    "sockopt": frag_sockopt
+                }
+            }));
+        }
+    }
+
     let is_proxy_only_sys = !tun_mode && settings.map_or(false, |s| s.proxy_only_mode);
 
-    let outbounds = if is_proxy_only_sys {
+    let mut outbounds = if is_proxy_only_sys {
         vec![
             direct_outbound,
             proxy_outbound,
@@ -4055,6 +4135,9 @@ pub fn generate_xray_config(
             json!({"protocol": "blackhole", "tag": "block"}),
         ]
     };
+    if let Some(frag) = fragment_outbound {
+        outbounds.push(frag);
+    }
 
     // Always route Xray's own internal DNS traffic (`dns-local`) straight out `direct`
     // (bound to the physical NIC) so custom public PC DNS servers like anti-sanction DNS
@@ -4790,5 +4873,127 @@ mod tests {
         assert_eq!(single_forced["__core__"], "xray");
         let single_auto = generate_single_test_config_with_core(unpinned_ws, 30010, false);
         assert!(single_auto.get("__core__").is_none());
+    }
+
+    #[test]
+    fn dns_sanitize_xray_tls_fragment_and_strict_ipv6_block_pass_bundled_cores() {
+        use crate::core::settings::Settings;
+
+        // 1. sanitize_remote_dns respects Google DoH (8.8.8.8) and explicit user choices
+        assert_eq!(sanitize_remote_dns(""), "https://8.8.8.8/dns-query");
+        assert_eq!(sanitize_remote_dns("local"), "https://8.8.8.8/dns-query");
+        assert_eq!(
+            sanitize_remote_dns("https://8.8.8.8/dns-query"),
+            "https://8.8.8.8/dns-query"
+        );
+        assert_eq!(
+            sanitize_remote_dns("https://1.1.1.1/dns-query"),
+            "https://1.1.1.1/dns-query"
+        );
+        assert_eq!(sanitize_remote_dns("9.9.9.9"), "https://9.9.9.9/dns-query");
+
+        // 2. Xray TLS Fragmentation emits fragment outbound + dialerProxy when enabled
+        let mut settings = Settings::default();
+        settings.tls_fragment = true;
+        let tls_link = "vless://2c969d9b-0085-492d-af63-ba6e2b500c44@LAF.aroonsid.ir:443?encryption=none&security=tls&type=ws&path=%2Fws&sni=example.com#FragTLS";
+        let (mut xr_frag, _) = generate_xray_config(tls_link, 2080, Some(&settings), true).expect("xr frag");
+        assert_eq!(
+            xr_frag["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
+            "fragment"
+        );
+        let frag_ob = xr_frag["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "fragment")
+            .expect("fragment outbound present");
+        assert_eq!(frag_ob["settings"]["fragment"]["packets"], "tlshello");
+
+        // Disabled by default -> untouched
+        settings.tls_fragment = false;
+        let (xr_nofrag, _) = generate_xray_config(tls_link, 2080, Some(&settings), false).expect("xr nofrag");
+        assert!(xr_nofrag["outbounds"].as_array().unwrap().iter().all(|o| o["tag"] != "fragment"));
+
+        // 3. TUN IPv6 anti-leak activates ONLY when strict_route=true while keeping mtu:9000 & gvisor
+        let tun_normal = generate_tun_config(
+            2080,
+            tls_link,
+            Some("1.2.3.4".to_string()),
+            true,
+            false,
+            "https://8.8.8.8/dns-query".to_string(),
+            "local".to_string(),
+            Some(&settings),
+        );
+        assert_eq!(tun_normal["inbounds"][0]["address"], json!(["172.19.0.1/30"]));
+        assert_eq!(tun_normal["inbounds"][0]["mtu"], 9000);
+        assert_eq!(tun_normal["inbounds"][0]["stack"], "gvisor");
+        assert_eq!(tun_normal["dns"]["servers"][0]["address"], "https://8.8.8.8/dns-query");
+
+        let tun_strict = generate_tun_config(
+            2080,
+            tls_link,
+            Some("1.2.3.4".to_string()),
+            true,
+            true,
+            "https://8.8.8.8/dns-query".to_string(),
+            "local".to_string(),
+            Some(&settings),
+        );
+        assert_eq!(
+            tun_strict["inbounds"][0]["address"],
+            json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+        );
+        assert_eq!(tun_strict["inbounds"][0]["mtu"], 9000);
+        assert_eq!(tun_strict["inbounds"][0]["stack"], "gvisor");
+        let strict_excl = tun_strict["inbounds"][0]["route_exclude_address"].as_array().unwrap();
+        assert!(strict_excl.iter().any(|v| v == "192.168.137.0/24"));
+        assert!(strict_excl.iter().any(|v| v == "::1/128"));
+        assert!(strict_excl.iter().any(|v| v == "fe80::/10"));
+        let strict_rules = tun_strict["route"]["rules"].as_array().unwrap();
+        assert!(strict_rules
+            .iter()
+            .any(|r| r["ip_cidr"] == json!(["::/0"]) && r["outbound"] == "block"));
+
+        // 4. Validate BOTH generated configs against the REAL bundled xray.exe & sing-box.exe
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let bin_dir = manifest_dir.parent().unwrap_or(&manifest_dir).join("bin");
+        let tmp_dir = std::env::temp_dir().join("vxray_sec_cfg_validate");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        let xray_bin = bin_dir.join(format!("xray{}", crate::core::manager::EXE_EXT));
+        if xray_bin.exists() {
+            xr_frag.as_object_mut().unwrap().remove("__core__");
+            let xr_path = tmp_dir.join("xray_frag.json");
+            std::fs::write(&xr_path, serde_json::to_vec_pretty(&xr_frag).unwrap()).unwrap();
+            let out = std::process::Command::new(&xray_bin)
+                .args(["run", "-test", "-c", xr_path.to_str().unwrap()])
+                .output()
+                .expect("run xray -test");
+            assert!(
+                out.status.success(),
+                "xray rejected TLS fragment config:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let sb_bin = bin_dir.join(format!("sing-box{}", crate::core::manager::EXE_EXT));
+        if sb_bin.exists() {
+            let sb_path = tmp_dir.join("tun_strict_ipv6.json");
+            std::fs::write(&sb_path, serde_json::to_vec_pretty(&tun_strict).unwrap()).unwrap();
+            let out = std::process::Command::new(&sb_bin)
+                .args(["check", "-c", sb_path.to_str().unwrap()])
+                .output()
+                .expect("run sing-box check");
+            assert!(
+                out.status.success(),
+                "sing-box rejected strict IPv6 TUN config:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

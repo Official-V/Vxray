@@ -441,6 +441,317 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn download_url_validator_pins_official_vxray_github_releases_only() {
+        assert!(validate_update_download_url(
+            "https://github.com/Official-V/Vxray/releases/download/v2.3/Vxray_2.3_x64-setup.exe"
+        )
+        .is_ok());
+        assert!(validate_update_download_url(
+            "https://github.com/Official-V/Vxray/releases/download/v2.3/Vxray_2.3_amd64.AppImage"
+        )
+        .is_ok());
+        assert!(validate_update_download_url(
+            "http://github.com/Official-V/Vxray/releases/download/v2.3/Vxray_2.3_x64-setup.exe"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://evil.com/Official-V/Vxray/releases/download/v2.3/Vxray_2.3_x64-setup.exe"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://github.com/Attacker/Vxray/releases/download/v2.3/Vxray_2.3_x64-setup.exe"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://github.com/Official-V/Vxray/releases/download/v2.3/malware.bat"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://github.com/Official-V/Vxray/releases/download/v2.3/../other/setup.exe"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn installer_path_containment_blocks_outside_and_non_installer_files() {
+        let tmp = std::env::temp_dir().join("vxray_install_contain_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let allowed = tmp.join("VxrayUpdate");
+        let outside = tmp.join("Outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let good = allowed.join("Vxray_2.3_x64-setup.exe");
+        let bad_ext = allowed.join("payload.bat");
+        let bad_dir = outside.join("Vxray_2.3_x64-setup.exe");
+        std::fs::write(&good, b"MZ").unwrap();
+        std::fs::write(&bad_ext, b"echo hi").unwrap();
+        std::fs::write(&bad_dir, b"MZ").unwrap();
+
+        assert!(validate_installer_path_in_dir(&good, &allowed).is_ok());
+        assert!(validate_installer_path_in_dir(&bad_ext, &allowed).is_err());
+        assert!(validate_installer_path_in_dir(&bad_dir, &allowed).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sha256_hex_matches_nist_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
+
+const ALLOWED_INSTALLER_EXTS: &[&str] = &[".exe", ".msi", ".appimage", ".deb", ".dmg", ".pkg"];
+
+fn has_allowed_installer_extension(name_lower: &str) -> bool {
+    ALLOWED_INSTALLER_EXTS.iter().any(|ext| name_lower.ends_with(ext))
+}
+
+/// Only HTTPS GitHub release downloads belonging to `Official-V/Vxray` with an
+/// allowed installer file extension are accepted.
+fn validate_update_download_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("no download URL for this release".into());
+    }
+    let raw_lower = trimmed.to_ascii_lowercase();
+    if raw_lower.contains("..") || raw_lower.contains("%2e%2e") || trimmed.contains('\\') {
+        return Err("invalid release asset path".into());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "invalid update download URL".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("update download URL must use HTTPS".into());
+    }
+    if parsed.host_str() != Some("github.com") {
+        return Err("update download host must be github.com".into());
+    }
+    let path = parsed.path();
+    let Some(rest) = path.strip_prefix("/Official-V/Vxray/releases/download/") else {
+        return Err("update download URL must belong to Official-V/Vxray releases".into());
+    };
+    let mut segs = rest.split('/');
+    let tag = segs.next().unwrap_or("");
+    let filename = segs.next().unwrap_or("");
+    if tag.is_empty() || filename.is_empty() || segs.next().is_some() {
+        return Err("invalid release asset path".into());
+    }
+    if !has_allowed_installer_extension(&filename.to_ascii_lowercase()) {
+        return Err("release asset is not a supported installer format".into());
+    }
+    Ok(())
+}
+
+fn is_allowed_download_redirect_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+            | "codeload.github.com"
+    )
+}
+
+/// Ensures `install_update` can only ever execute a real canonicalized installer
+/// file living directly inside `VxrayUpdate` with an allowed installer extension.
+fn validate_installer_path_in_dir(
+    path: &std::path::Path,
+    allowed_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let canon_dir = std::fs::canonicalize(allowed_dir)
+        .map_err(|_| "update directory is not accessible".to_string())?;
+    let canon_file = std::fs::canonicalize(path)
+        .map_err(|_| "installer file was not found".to_string())?;
+    if !canon_file.starts_with(&canon_dir) || canon_file.parent() != Some(canon_dir.as_path()) {
+        return Err("refused to launch installer outside the VxrayUpdate folder".into());
+    }
+    let fname = canon_file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !has_allowed_installer_extension(&fname) {
+        return Err("refused to launch unsupported file type".into());
+    }
+    Ok(canon_file)
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 (zero extra crates) for optional release checksum verification.
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{:08x}", word));
+    }
+    out
+}
+
+fn extract_release_tag_from_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let rest = parsed.path().strip_prefix("/Official-V/Vxray/releases/download/")?;
+    let tag = rest.split('/').next()?.trim();
+    if tag.is_empty() { None } else { Some(tag.to_string()) }
+}
+
+/// Checks if the GitHub release publishes a SHA-256 checksum asset for `filename`.
+/// Returns `Ok(None)` when no checksum file is published (so releases without checksum
+/// files continue to update normally) or `Ok(Some(expected_hex))` when present.
+async fn fetch_expected_sha256_for_asset(
+    release_url: &str,
+    filename: &str,
+    use_proxy: bool,
+) -> Result<Option<String>, String> {
+    let Some(tag) = extract_release_tag_from_url(release_url) else {
+        return Ok(None);
+    };
+    let api_url = format!(
+        "https://api.github.com/repos/Official-V/Vxray/releases/tags/{}",
+        urlencoding::encode(&tag)
+    );
+    let Ok(Some(rel)) = fetch_release_json(&api_url).await else {
+        return Ok(None);
+    };
+    let lower_target = filename.to_ascii_lowercase();
+    let per_file_names = [
+        format!("{}.sha256", lower_target),
+        format!("{}.sha256sum", lower_target),
+        format!("{}.sha256.txt", lower_target),
+    ];
+    let checksum_asset = rel.assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        per_file_names.iter().any(|p| p == &n)
+            || matches!(
+                n.as_str(),
+                "sha256sums"
+                    | "sha256sums.txt"
+                    | "checksums"
+                    | "checksums.txt"
+                    | "sha256sums.sha256"
+            )
+    });
+    let Some(asset) = checksum_asset else {
+        return Ok(None);
+    };
+    if asset.size == 0 || asset.size > 128 * 1024 {
+        return Ok(None);
+    }
+    let client = build_download_client(use_proxy)?;
+    let Ok(resp) = client.get(&asset.browser_download_url).send().await else {
+        return Ok(None);
+    };
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let Ok(text) = resp.text().await else {
+        return Ok(None);
+    };
+    let is_single_file = per_file_names
+        .iter()
+        .any(|p| p == &asset.name.to_ascii_lowercase());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash_tok) = parts.next() else { continue };
+        if hash_tok.len() != 64 || !hash_tok.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let name_tok = parts
+            .next()
+            .map(|s| s.trim_start_matches('*').rsplit(['/', '\\']).next().unwrap_or(s).to_ascii_lowercase());
+        if let Some(listed) = name_tok {
+            if listed == lower_target {
+                return Ok(Some(hash_tok.to_ascii_lowercase()));
+            }
+        } else if is_single_file {
+            return Ok(Some(hash_tok.to_ascii_lowercase()));
+        }
+    }
+    Ok(None)
 }
 
 fn local_proxy_alive() -> bool {
@@ -463,8 +774,25 @@ fn build_api_client(use_local_proxy: bool) -> Result<reqwest::Client, String> {
 }
 
 fn build_download_client(use_local_proxy: bool) -> Result<reqwest::Client, String> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let url = attempt.url();
+        let ok_scheme = url.scheme() == "https";
+        let ok_host = url
+            .host_str()
+            .map(is_allowed_download_redirect_host)
+            .unwrap_or(false);
+        if ok_scheme && ok_host {
+            attempt.follow()
+        } else {
+            attempt.error("blocked redirect to untrusted host")
+        }
+    });
     let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .redirect(redirect_policy)
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(45));
     if use_local_proxy {
@@ -883,9 +1211,7 @@ pub async fn download_update(
     url: String,
     expected_size: Option<u64>,
 ) -> Result<String, String> {
-    if url.is_empty() {
-        return Err("no download URL for this release".into());
-    }
+    validate_update_download_url(&url)?;
 
     let filename = clean_filename_from_url(&url);
     let dest = update_temp_dir().join(&filename);
@@ -1393,6 +1719,41 @@ pub async fn download_update(
         return Err(e);
     }
 
+    // Optional SHA-256 verification when the GitHub release publishes a checksum asset.
+    if let Ok(Some(expected_sha)) =
+        fetch_expected_sha256_for_asset(&url, &filename, use_proxy).await
+    {
+        let part_for_hash = part_path.clone();
+        let actual_sha = tokio::task::spawn_blocking(move || {
+            std::fs::read(&part_for_hash).map(|bytes| sha256_hex(&bytes))
+        })
+        .await
+        .map_err(|e| format!("checksum verification task failed: {e}"))?
+        .map_err(|e| format!("could not read installer for checksum: {e}"))?;
+
+        if actual_sha != expected_sha {
+            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&meta_path);
+            let msg = "Downloaded installer failed SHA-256 integrity check".to_string();
+            emit_progress(
+                &app,
+                DownloadProgress {
+                    state: "error".to_string(),
+                    downloaded: 0,
+                    total,
+                    percent: 0,
+                    speed_bps: 0,
+                    eta_secs: None,
+                    route: if use_proxy { "proxy".into() } else { "direct".into() },
+                    filename: filename.clone(),
+                    file_path: None,
+                    error: Some(msg.clone()),
+                },
+            );
+            return Err(msg);
+        }
+    }
+
     if dest.exists() {
         let _ = std::fs::remove_file(&dest);
     }
@@ -1433,7 +1794,7 @@ pub async fn install_update(
     settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
     path: String,
 ) -> Result<(), String> {
-    let installer = std::path::PathBuf::from(&path);
+    let installer = validate_installer_path_in_dir(std::path::Path::new(&path), &update_temp_dir())?;
     validate_installer_file(&installer, None)?;
 
     // Flush settings and usage stats cleanly before teardown so zero user data is ever lost.
@@ -1457,6 +1818,8 @@ pub async fn install_update(
     let _ = bin_dir;
 
     let _ = tokio::task::spawn_blocking(move || {
+        // Tear down any managed VPN Wi-Fi Hotspot & ICS cleanly BEFORE killing Wintun.
+        crate::core::hotspot::stop_if_active_sync();
         if let Some(mut p) = core_p {
             let _ = p.kill();
             let _ = p.wait();

@@ -3323,8 +3323,12 @@ pub fn set_language(
     lang: String,
     settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
 ) -> Result<(), String> {
+    let normalized = match lang.trim() {
+        "en" | "fa" | "ru" | "zh" | "tr" => lang.trim().to_string(),
+        _ => "en".to_string(),
+    };
     let mut s = settings.lock().unwrap();
-    s.settings.ui.language = lang;
+    s.settings.ui.language = normalized;
     let _ = s.save();
     Ok(())
 }

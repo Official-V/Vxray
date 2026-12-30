@@ -121,7 +121,7 @@ async function changeLanguage(lang) {
   if (!SUPPORTED_LANGUAGES.includes(lang) || lang === currentLang) return;
   applyLanguage(lang);
   try {
-    await tauriInvoke('set_language', { language: lang });
+    await tauriInvoke('set_language', { lang });
   } catch (e) {
     console.error(e);
   }

@@ -5306,6 +5306,10 @@ function initSettingsListeners() {
   if (autoUpdate) autoUpdate.addEventListener('change', () => {
     invoke('set_auto_update_subs', { enabled: autoUpdate.checked }).catch(e => console.error(e));
   });
+  const matchIconTheme = document.getElementById('toggle-match-icon-theme');
+  if (matchIconTheme) matchIconTheme.addEventListener('change', () => {
+    invoke('set_match_icon_with_theme', { enabled: matchIconTheme.checked }).catch(e => console.error(e));
+  });
   if (tlsFragment) tlsFragment.addEventListener('change', updateCoreSettings);
   
   const strictRoute = document.getElementById('toggle-strict-route');
@@ -5500,7 +5504,8 @@ async function loadSettingsValues() {
     setChecked('toggle-start-minimized', settings.start_minimized);
     setChecked('toggle-auto-update-subs', settings.auto_update_subs);
     setChecked('toggle-auto-reconnect', settings.auto_reconnect);
-        setChecked('toggle-live-ping', settings.live_ping_enabled);
+    setChecked('toggle-live-ping', settings.live_ping_enabled);
+    setChecked('toggle-match-icon-theme', settings.match_icon_with_theme !== false);
     applyLivePingToggle();
     
     // Disable start minimized if auto start is off

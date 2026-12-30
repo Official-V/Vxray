@@ -191,6 +191,8 @@ pub struct UiState {
     pub auto_update_subs: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_true")]
+    pub match_icon_with_theme: bool,
     #[serde(default = "default_server_layout")]
     pub server_layout: String,
     #[serde(default = "default_hotspot_ssid")]
@@ -215,6 +217,7 @@ impl Default for UiState {
             subscription_order: vec![],
             auto_update_subs: true,
             theme: default_theme(),
+            match_icon_with_theme: true,
             server_layout: default_server_layout(),
             hotspot_ssid: default_hotspot_ssid(),
             hotspot_password: default_hotspot_password(),

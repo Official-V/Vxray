@@ -3340,12 +3340,35 @@ pub fn set_theme(
     settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
 ) -> Result<(), String> {
     let normalized = crate::core::theme_icons::normalize_theme_id(&theme).to_string();
-    {
+    let match_icon = {
         let mut s = settings.lock().unwrap();
         s.settings.ui.theme = normalized.clone();
         let _ = s.save();
+        s.settings.ui.match_icon_with_theme
+    };
+    if match_icon {
+        crate::core::theme_icons::apply_theme_icon(&app, &normalized);
     }
-    crate::core::theme_icons::apply_theme_icon(&app, &normalized);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_match_icon_with_theme(
+    enabled: bool,
+    app: tauri::AppHandle,
+    settings: tauri::State<'_, std::sync::Mutex<crate::core::settings::SettingsManager>>,
+) -> Result<(), String> {
+    let icon_theme = {
+        let mut s = settings.lock().unwrap();
+        s.settings.ui.match_icon_with_theme = enabled;
+        let _ = s.save();
+        if enabled {
+            crate::core::theme_icons::normalize_theme_id(&s.settings.ui.theme).to_string()
+        } else {
+            "dark".to_string()
+        }
+    };
+    crate::core::theme_icons::apply_theme_icon(&app, &icon_theme);
     Ok(())
 }
 
@@ -3836,11 +3859,17 @@ pub async fn import_config_backup(
         });
     };
 
-    let result = {
+    let (result, icon_theme) = {
         let mut s = settings.lock().unwrap();
-        crate::core::backup::apply_backup_from_path(&mut s, &src)?
+        let res = crate::core::backup::apply_backup_from_path(&mut s, &src)?;
+        let icon = if s.settings.ui.match_icon_with_theme {
+            res.theme.clone()
+        } else {
+            "dark".to_string()
+        };
+        (res, icon)
     };
-    crate::core::theme_icons::apply_theme_icon(&app, &result.theme);
+    crate::core::theme_icons::apply_theme_icon(&app, &icon_theme);
     Ok(result)
 }
 

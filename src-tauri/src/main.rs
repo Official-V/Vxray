@@ -856,19 +856,24 @@ fn main() {
                 apply_tray_toolwindow_style(&tray_win);
             }
 
-            let startup_theme = {
+            let startup_icon_theme = {
                 let settings_state = app.state::<Mutex<SettingsManager>>();
                 let s = settings_state.lock().unwrap();
-                crate::core::theme_icons::normalize_theme_id(&s.settings.ui.theme).to_string()
+                if s.settings.ui.match_icon_with_theme {
+                    crate::core::theme_icons::normalize_theme_id(&s.settings.ui.theme).to_string()
+                } else {
+                    "dark".to_string()
+                }
             };
-            let initial_tray_icon = crate::core::theme_icons::load_tray_theme_icon(&startup_theme)
-                .ok()
-                .or_else(|| app.default_window_icon().cloned())
-                .unwrap();
+            let initial_tray_icon =
+                crate::core::theme_icons::load_tray_theme_icon(&startup_icon_theme)
+                    .ok()
+                    .or_else(|| app.default_window_icon().cloned())
+                    .unwrap();
 
             crate::core::theme_icons::apply_startup_window_and_shortcuts(
                 app.handle(),
-                &startup_theme,
+                &startup_icon_theme,
             );
 
             #[cfg(windows)]
@@ -1021,6 +1026,7 @@ fn main() {
         ,
             commands::get_dns_settings,
             commands::set_theme,
+            commands::set_match_icon_with_theme,
             commands::set_server_layout,
             commands::set_language,
             commands::get_language,

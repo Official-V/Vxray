@@ -244,10 +244,10 @@ fn apply_tray_toolwindow_style(tray_win: &tauri::WebviewWindow) {
                 WS_EX_TOOLWINDOW,
             };
             let h = hwnd.0 as isize;
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as isize;
             let next = (ex | (WS_EX_TOOLWINDOW as isize)) & !(WS_EX_APPWINDOW as isize);
             if next != ex {
-                SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+                SetWindowLongPtrW(h, GWL_EXSTYLE, next as _);
             }
         }
     }

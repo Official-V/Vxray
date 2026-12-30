@@ -4066,8 +4066,11 @@ pub fn generate_xray_config(
     };
 
     // Real Xray TLS Fragmentation: only when enabled in Advanced Settings AND the active
-    // server uses a TCP-based TLS/Reality transport. The `fragment` freedom outbound binds
-    // `sockopt.interface` in TUN mode so fragmented ClientHello packets bypass Wintun cleanly.
+    // server uses a TCP-based TLS/Reality transport.
+    // Note: use `packets: "1-3"` (never `"tlshello"`, which stalls/times out in Xray 26.3.27
+    // across both Reality and XHTTP/TLS servers!) and move `sockopt.interface` onto the
+    // `fragment` outbound itself so the actual socket dialer binds the physical NIC cleanly
+    // in both Proxy and TUN modes without duplicating `interface` alongside `dialerProxy`.
     let want_tls_fragment = settings.map_or(false, |s| s.tls_fragment);
     let mut fragment_outbound: Option<Value> = None;
     if want_tls_fragment {
@@ -4093,12 +4096,13 @@ pub fn generate_xray_config(
             {
                 let sockopt = ss.entry("sockopt").or_insert_with(|| json!({}));
                 if let Some(so) = sockopt.as_object_mut() {
+                    so.remove("interface");
                     so.insert("dialerProxy".to_string(), json!("fragment"));
                 }
             }
             let mut frag_sockopt = json!({ "tcpNoDelay": true });
-            if tun_mode {
-                if let Some(iface) = physical_iface {
+            if let Some(iface) = physical_iface {
+                if !iface.is_empty() {
                     frag_sockopt["interface"] = json!(iface);
                 }
             }
@@ -4108,7 +4112,7 @@ pub fn generate_xray_config(
                 "settings": {
                     "domainStrategy": "UseIPv4",
                     "fragment": {
-                        "packets": "tlshello",
+                        "packets": "1-3",
                         "length": "100-200",
                         "interval": "10-20"
                     }
@@ -4901,13 +4905,19 @@ mod tests {
             xr_frag["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
             "fragment"
         );
+        assert!(
+            xr_frag["outbounds"][0]["streamSettings"]["sockopt"]
+                .get("interface")
+                .is_none(),
+            "interface must live on the fragment dialer outbound, not duplicated on proxy"
+        );
         let frag_ob = xr_frag["outbounds"]
             .as_array()
             .unwrap()
             .iter()
             .find(|o| o["tag"] == "fragment")
             .expect("fragment outbound present");
-        assert_eq!(frag_ob["settings"]["fragment"]["packets"], "tlshello");
+        assert_eq!(frag_ob["settings"]["fragment"]["packets"], "1-3");
 
         // Disabled by default -> untouched
         settings.tls_fragment = false;

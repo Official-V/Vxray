@@ -867,6 +867,7 @@ fn main() {
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_icon(initial_icon.clone());
             }
+            crate::core::theme_icons::sync_shortcuts_in_background(&startup_theme);
 
             #[cfg(windows)]
             let _tray = TrayIconBuilder::with_id(crate::core::theme_icons::MAIN_TRAY_ID)

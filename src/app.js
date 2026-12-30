@@ -31,7 +31,7 @@ const statusLabel = document.getElementById('status-label');
 const THEME_CATALOG = [
   { id: 'dark', name: 'Obsidian', light: false, swatch: '#131313', accent: '#ffffff', iconBg1: '#1c1c20', iconBg2: '#050506', iconRim: 'rgba(255,255,255,0.22)', iconFg1: '#ffffff', iconFg2: '#e4e4e7' },
   { id: 'light', name: 'Alabaster', light: true, swatch: '#f8fafc', accent: '#0f172a', iconBg1: '#ffffff', iconBg2: '#dde3ec', iconRim: 'rgba(15,23,42,0.22)', iconFg1: '#0f172a', iconFg2: '#334155' },
-  { id: 'silver-steel', name: 'Silver Steel', light: true, swatch: '#bcc4d0', accent: '#0b0d11', iconBg1: '#f3f6fa', iconBgMid: '#9ba5b5', iconBg2: '#758092', iconRim: 'rgba(255,255,255,0.75)', iconFg1: '#090b0e', iconFg2: '#1e2532' },
+  { id: 'silver-steel', name: 'Silver', light: true, swatch: '#dcdee0', accent: '#111214', iconBg1: '#f3f6fa', iconBgMid: '#9ba5b5', iconBg2: '#758092', iconRim: 'rgba(255,255,255,0.75)', iconFg1: '#090b0e', iconFg2: '#1e2532' },
   { id: 'carbon', name: 'Carbon', light: false, swatch: '#20252c', accent: '#ffffff', iconBg1: '#3d4451', iconBg2: '#111317', iconRim: 'rgba(255,255,255,0.28)', iconFg1: '#ffffff', iconFg2: '#cbd5e1' },
   { id: 'crimson', name: 'Crimson Velvet', light: false, swatch: '#290c13', accent: '#ffffff', iconBg1: '#a31b24', iconBg2: '#2a0609', iconRim: 'rgba(254,202,202,0.34)', iconFg1: '#ffffff', iconFg2: '#fecaca' },
   { id: 'oxblood', name: 'Oxblood', light: false, swatch: '#220e11', accent: '#fbf5ee', iconBg1: '#5c141c', iconBg2: '#160406', iconRim: 'rgba(236,192,184,0.32)', iconFg1: '#fbf5ee', iconFg2: '#e6beb7' },
@@ -100,12 +100,14 @@ function renderThemePicker() {
     btn.setAttribute('role', 'radio');
     btn.setAttribute('aria-checked', theme.id === active ? 'true' : 'false');
     btn.onclick = () => selectTheme(theme.id);
+    const labelKey = 'theme.name.' + theme.id;
+    const labelText = typeof t === 'function' ? t(labelKey) : theme.name;
     btn.innerHTML =
       `<div class="theme-card-top">` +
       `<span class="theme-card-icon">${buildThemeIconSvg(theme)}</span>` +
       `<span class="theme-card-swatches"><i style="background:${theme.swatch}"></i><b style="background:${theme.accent}"></b></span>` +
       `</div>` +
-      `<span class="theme-card-name" dir="ltr">${theme.name}</span>` +
+      `<span class="theme-card-name" data-i18n="${labelKey}" dir="auto">${labelText}</span>` +
       `<span class="theme-card-check" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>`;
     frag.appendChild(btn);
   }

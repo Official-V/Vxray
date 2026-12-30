@@ -231,115 +231,115 @@ html[data-theme-mode="light"] {
    crisp white; red/oxblood themes shift errors to signal orange/vermilion).
    ===================================================================== */
 
-/* 3. Silver Steel — Authentic Brushed Stainless Metal + Jet-Black Ink */
+/* 3. Silver — Pure Luminous Anodized Silver + Crisp Black Ink */
 html[data-theme="silver-steel"] {
-  --bg: #a8b1be;
-  --sidebar-bg: #bcc4d0;
-  --card-bg: #c6cdd7;
-  --solid: #0b0d11;
-  --solid-rgb: 11, 13, 17;
-  --solid-inv: #f1f5f9;
-  --text-primary: #0b0d11;
-  --text-strong: #0b0d11;
-  --text-secondary: #2e3644;
-  --text-muted: #3f4857;
-  --text-faint: #525d6e;
-  --accent: #0b0d11;
-  --surface-2: #b9c2cf;
-  --surface-3: #d2d8e1;
-  --surface-3-hi: #dfe4ec;
-  --line-2: #8c96a7;
-  --header-bg: #d7dde6;
-  --header-hover: #e3e8ef;
-  --drawer-bg: #d3d9e3;
-  --drawer-hover: #e0e5ec;
-  --plate-bg: #dce1e8;
-  --plate-hover: #e9edf2;
-  --plate-selected: #eef1f5;
-  --list-sheet-bg: #d9dfe7;
-  --preview-bg: #bcc4d0;
-  --preview-row-bg: #dce1e8;
-  --card-option-bg: #d8dee7;
-  --card-option-hover: #e5eaf0;
-  --card-option-active: #edf0f5;
-  --border: rgba(15, 23, 42, 0.22);
-  --hover-bg: rgba(15, 23, 42, 0.08);
-  --input-bg: rgba(235, 239, 244, 0.85);
-  --input-bg-focus: #f4f6f9;
-  --success: #047857;
-  --success-rgb: 4, 120, 87;
-  --warning: #92400e;
-  --warning-rgb: 146, 64, 14;
-  --error: #b91c1c;
-  --error-rgb: 185, 28, 28;
-  --ov-003: rgba(15, 23, 42, 0.04);
-  --ov-005: rgba(15, 23, 42, 0.065);
-  --ov-006: rgba(255, 255, 255, 0.55);
-  --ov-007: rgba(15, 23, 42, 0.11);
-  --ov-008: rgba(15, 23, 42, 0.12);
-  --ov-01: rgba(15, 23, 42, 0.16);
-  --ov-012: rgba(15, 23, 42, 0.19);
-  --ov-015: rgba(15, 23, 42, 0.22);
-  --ov-018: rgba(15, 23, 42, 0.26);
-  --ov-022: rgba(15, 23, 42, 0.30);
+  --bg: #cfd1d4;
+  --sidebar-bg: #dcdee1;
+  --card-bg: #e4e6e8;
+  --solid: #111214;
+  --solid-rgb: 17, 18, 20;
+  --solid-inv: #f7f8f9;
+  --text-primary: #111214;
+  --text-strong: #111214;
+  --text-secondary: #3a3d42;
+  --text-muted: #54585f;
+  --text-faint: #6b7078;
+  --accent: #111214;
+  --surface-2: #d6d8db;
+  --surface-3: #e9ebed;
+  --surface-3-hi: #f2f3f5;
+  --line-2: #adafb4;
+  --header-bg: #eef0f2;
+  --header-hover: #f6f7f8;
+  --drawer-bg: #ebedef;
+  --drawer-hover: #f4f5f6;
+  --plate-bg: #eff0f2;
+  --plate-hover: #f8f9fa;
+  --plate-selected: #ffffff;
+  --list-sheet-bg: #eceeef;
+  --preview-bg: #d8dadd;
+  --preview-row-bg: #f1f2f4;
+  --card-option-bg: #eef0f2;
+  --card-option-hover: #f6f7f8;
+  --card-option-active: #fafbfc;
+  --border: rgba(17, 18, 20, 0.14);
+  --hover-bg: rgba(17, 18, 20, 0.06);
+  --input-bg: rgba(246, 247, 248, 0.90);
+  --input-bg-focus: #ffffff;
+  --success: #059669;
+  --success-rgb: 5, 150, 105;
+  --warning: #b45309;
+  --warning-rgb: 180, 83, 9;
+  --error: #dc2626;
+  --error-rgb: 220, 38, 38;
+  --ov-003: rgba(17, 18, 20, 0.03);
+  --ov-005: rgba(17, 18, 20, 0.055);
+  --ov-006: rgba(255, 255, 255, 0.72);
+  --ov-007: rgba(17, 18, 20, 0.09);
+  --ov-008: rgba(17, 18, 20, 0.10);
+  --ov-01: rgba(17, 18, 20, 0.13);
+  --ov-012: rgba(17, 18, 20, 0.16);
+  --ov-015: rgba(17, 18, 20, 0.19);
+  --ov-018: rgba(17, 18, 20, 0.23);
+  --ov-022: rgba(17, 18, 20, 0.27);
 }
 
 html[data-theme="silver-steel"] .main-content {
-  background: linear-gradient(155deg, #cfd6e0 0%, #bac3d0 55%, #c7cfd9 100%);
+  background: linear-gradient(155deg, #e7e8ea 0%, #dadbdc 52%, #e3e4e7 100%);
 }
 html[data-theme="silver-steel"] .sidebar {
-  background: linear-gradient(180deg, #c6ced9 0%, #b3bcc9 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  background: linear-gradient(180deg, #e2e4e6 0%, #d4d6d9 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
 }
 html[data-theme="silver-steel"] .group-header,
 html[data-theme="silver-steel"] .sub-manage-card,
 html[data-theme="silver-steel"] .setting-item,
 html[data-theme="silver-steel"] .layout-option-card,
 html[data-theme="silver-steel"] .theme-option-card {
-  background: linear-gradient(180deg, #e3e7ee 0%, #ced5df 100%);
-  border-color: rgba(15, 23, 42, 0.20);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 6px -2px rgba(15, 23, 42, 0.14);
+  background: linear-gradient(180deg, #f5f6f7 0%, #e5e7ea 100%);
+  border-color: rgba(17, 18, 20, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 6px -2px rgba(0, 0, 0, 0.08);
 }
 html[data-theme="silver-steel"] .group-header:hover,
 html[data-theme="silver-steel"] .sub-manage-card:hover,
 html[data-theme="silver-steel"] .layout-option-card:hover,
 html[data-theme="silver-steel"] .theme-option-card:hover {
-  background: linear-gradient(180deg, #edf0f5 0%, #d8dee7 100%);
-  border-color: rgba(15, 23, 42, 0.34);
+  background: linear-gradient(180deg, #fcfcfd 0%, #edeff1 100%);
+  border-color: rgba(17, 18, 20, 0.26);
 }
 html[data-theme="silver-steel"] .server-item {
-  background: linear-gradient(180deg, #dfe4eb 0%, #cdd4de 100%);
-  border-color: rgba(15, 23, 42, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.62);
+  background: linear-gradient(180deg, #f3f4f6 0%, #e4e6e9 100%);
+  border-color: rgba(17, 18, 20, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 html[data-theme="silver-steel"] .server-item:hover:not(.dragging) {
-  background: linear-gradient(180deg, #eff2f6 0%, #dde2ea 100%);
-  border-color: rgba(15, 23, 42, 0.34);
+  background: linear-gradient(180deg, #fcfcfd 0%, #eff0f2 100%);
+  border-color: rgba(17, 18, 20, 0.26);
 }
 html[data-theme="silver-steel"] .server-item.connected {
-  background: rgba(4, 120, 87, 0.14);
-  border-color: rgba(4, 120, 87, 0.50);
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.48);
 }
 html[data-theme="silver-steel"] .server-item.processing,
 html[data-theme="silver-steel"] .server-item.timeout {
-  background: rgba(146, 64, 14, 0.13);
-  border-color: rgba(146, 64, 14, 0.45);
+  background: rgba(180, 83, 9, 0.11);
+  border-color: rgba(180, 83, 9, 0.42);
 }
 html[data-theme="silver-steel"] .server-item.failed {
-  background: rgba(185, 28, 28, 0.08);
-  border-color: rgba(185, 28, 28, 0.44);
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.42);
 }
 html[data-theme="silver-steel"][data-server-layout="list"] .server-item {
   background: transparent;
   box-shadow: none;
   border-color: transparent;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.12);
+  border-bottom: 1px solid rgba(17, 18, 20, 0.10);
 }
 html[data-theme="silver-steel"][data-server-layout="list"] .server-item:hover:not(.dragging) {
-  background: rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.55);
 }
 html[data-theme="silver-steel"][data-server-layout="list"] .server-item.connected {
-  background: rgba(4, 120, 87, 0.15);
+  background: rgba(5, 150, 105, 0.13);
 }
 
 /* 4. Carbon — Forged Matte Graphite + Razor White */
@@ -8059,6 +8059,10 @@ html[data-rtl="true"] .layout-picker-subtitle {
   gap: 6px;
 }
 
+html[data-rtl="true"] .theme-card-top {
+  flex-direction: row-reverse;
+}
+
 .theme-card-icon {
   width: 28px;
   height: 28px;
@@ -8100,6 +8104,10 @@ html[data-rtl="true"] .layout-picker-subtitle {
   overflow: hidden;
   text-overflow: ellipsis;
   letter-spacing: -0.01em;
+}
+
+html[data-rtl="true"] .theme-card-name {
+  text-align: right;
 }
 
 .theme-card-check {

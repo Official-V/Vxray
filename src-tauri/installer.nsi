@@ -621,6 +621,12 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; Allow non-elevated Vxray processes to update its own Desktop & Start Menu shortcut icons
+  ; when switching themes (*S-1-5-32-545 = BUILTIN\Users on every Windows locale).
+  nsExec::Exec 'icacls "$DESKTOP\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
+  nsExec::Exec 'icacls "$SMPROGRAMS\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
+  nsExec::Exec 'icacls "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -872,9 +878,11 @@ Function CreateOrUpdateStartMenuShortcut
     CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
     CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+    nsExec::Exec 'icacls "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
   !else
     CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    nsExec::Exec 'icacls "$SMPROGRAMS\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
   !endif
 FunctionEnd
 
@@ -885,6 +893,7 @@ Function CreateOrUpdateDesktopShortcut
   Pop $0
   ${If} $0 = 1
     !insertmacro SetShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    nsExec::Exec 'icacls "$DESKTOP\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
     Return
   ${EndIf}
 
@@ -893,10 +902,12 @@ Function CreateOrUpdateDesktopShortcut
   ${If} $WixMode = 0
     ${If} $UpdateMode = 1
     ${OrIf} $NoShortcutMode = 1
+      nsExec::Exec 'icacls "$DESKTOP\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
       Return
     ${EndIf}
   ${EndIf}
 
   CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
   !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
+  nsExec::Exec 'icacls "$DESKTOP\${PRODUCTNAME}.lnk" /grant *S-1-5-32-545:(M)'
 FunctionEnd

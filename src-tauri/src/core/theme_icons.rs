@@ -32,53 +32,95 @@ pub fn normalize_theme_id(raw: &str) -> &'static str {
     "dark"
 }
 
-pub fn theme_icon_bytes(theme: &str) -> &'static [u8] {
+/// Returns the bundled 9-resolution (16..256px) multi-DPI `.ico` bytes for the given theme.
+pub fn theme_ico_bytes(theme: &str) -> &'static [u8] {
     match normalize_theme_id(theme) {
-        "dark" => include_bytes!("../../icons/themes/dark.png"),
-        "light" => include_bytes!("../../icons/themes/light.png"),
-        "silver-steel" => include_bytes!("../../icons/themes/silver-steel.png"),
-        "carbon" => include_bytes!("../../icons/themes/carbon.png"),
-        "crimson" => include_bytes!("../../icons/themes/crimson.png"),
-        "oxblood" => include_bytes!("../../icons/themes/oxblood.png"),
-        "phthalo" => include_bytes!("../../icons/themes/phthalo.png"),
-        "viridian" => include_bytes!("../../icons/themes/viridian.png"),
-        "petrol" => include_bytes!("../../icons/themes/petrol.png"),
-        "prussian" => include_bytes!("../../icons/themes/prussian.png"),
-        "cobalt" => include_bytes!("../../icons/themes/cobalt.png"),
-        "amethyst" => include_bytes!("../../icons/themes/amethyst.png"),
-        "sakura" => include_bytes!("../../icons/themes/sakura.png"),
-        "blush" => include_bytes!("../../icons/themes/blush.png"),
-        "mauve-taupe" => include_bytes!("../../icons/themes/mauve-taupe.png"),
-        _ => include_bytes!("../../icons/themes/dark.png"),
+        "dark" => include_bytes!("../../icons/themes/dark.ico"),
+        "light" => include_bytes!("../../icons/themes/light.ico"),
+        "silver-steel" => include_bytes!("../../icons/themes/silver-steel.ico"),
+        "carbon" => include_bytes!("../../icons/themes/carbon.ico"),
+        "crimson" => include_bytes!("../../icons/themes/crimson.ico"),
+        "oxblood" => include_bytes!("../../icons/themes/oxblood.ico"),
+        "phthalo" => include_bytes!("../../icons/themes/phthalo.ico"),
+        "viridian" => include_bytes!("../../icons/themes/viridian.ico"),
+        "petrol" => include_bytes!("../../icons/themes/petrol.ico"),
+        "prussian" => include_bytes!("../../icons/themes/prussian.ico"),
+        "cobalt" => include_bytes!("../../icons/themes/cobalt.ico"),
+        "amethyst" => include_bytes!("../../icons/themes/amethyst.ico"),
+        "sakura" => include_bytes!("../../icons/themes/sakura.ico"),
+        "blush" => include_bytes!("../../icons/themes/blush.ico"),
+        "mauve-taupe" => include_bytes!("../../icons/themes/mauve-taupe.ico"),
+        _ => include_bytes!("../../icons/themes/dark.ico"),
     }
 }
 
-pub fn load_theme_icon(theme: &str) -> Result<Image<'static>, String> {
-    Image::from_bytes(theme_icon_bytes(theme))
+/// Extracts the best-matching PNG frame from a multi-resolution PNG-in-ICO container.
+/// Picks an exact size match first, otherwise the smallest frame >= `preferred_size`,
+/// otherwise the largest available frame.
+pub fn extract_ico_png_frame(ico: &[u8], preferred_size: u32) -> Option<&[u8]> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if count == 0 || ico.len() < 6 + count * 16 {
+        return None;
+    }
+
+    let mut frames: Vec<(u32, &[u8])> = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = 6 + i * 16;
+        let w = if ico[base] == 0 { 256 } else { ico[base] as u32 };
+        let size = u32::from_le_bytes([ico[base + 8], ico[base + 9], ico[base + 10], ico[base + 11]]) as usize;
+        let offset = u32::from_le_bytes([ico[base + 12], ico[base + 13], ico[base + 14], ico[base + 15]]) as usize;
+        let end = offset.checked_add(size)?;
+        if end <= ico.len() && size >= 8 && &ico[offset..offset + 8] == b"\x89PNG\r\n\x1a\n" {
+            frames.push((w, &ico[offset..end]));
+        }
+    }
+    if frames.is_empty() {
+        return None;
+    }
+
+    if let Some((_, exact)) = frames.iter().find(|(w, _)| *w == preferred_size) {
+        return Some(*exact);
+    }
+    if let Some((_, ge)) = frames
+        .iter()
+        .filter(|(w, _)| *w >= preferred_size)
+        .min_by_key(|(w, _)| *w)
+    {
+        return Some(*ge);
+    }
+    frames.iter().max_by_key(|(w, _)| *w).map(|(_, b)| *b)
+}
+
+pub fn load_theme_icon_for_size(theme: &str, preferred_size: u32) -> Result<Image<'static>, String> {
+    let ico = theme_ico_bytes(theme);
+    let png = extract_ico_png_frame(ico, preferred_size)
+        .ok_or_else(|| format!("No PNG frame for theme '{}' (size {})", theme, preferred_size))?;
+    Image::from_bytes(png)
         .map(|img| img.to_owned())
         .map_err(|e| format!("Failed to decode theme icon '{}': {}", theme, e))
 }
 
-/// Wraps a 128x128 PNG byte slice in a valid Windows Vista+ PNG-in-ICO container (22-byte header).
-pub fn build_ico_from_png(png_bytes: &[u8]) -> Vec<u8> {
-    let mut ico = Vec::with_capacity(22 + png_bytes.len());
-    // ICONDIR (6 bytes): reserved=0, type=1 (ICO), count=1
-    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
-    // ICONDIRENTRY (16 bytes): 128x128, 0 palette, 0 reserved, 1 plane, 32bpp
-    ico.push(128);
-    ico.push(128);
-    ico.push(0);
-    ico.push(0);
-    ico.extend_from_slice(&1u16.to_le_bytes());
-    ico.extend_from_slice(&32u16.to_le_bytes());
-    ico.extend_from_slice(&(png_bytes.len() as u32).to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    ico.extend_from_slice(png_bytes);
-    ico
+/// Loads the exact OS-DPI system tray icon frame (16px @ 100%, 20px @ 125%, 24px @ 150%, 32px @ 200%).
+pub fn load_tray_theme_icon(theme: &str) -> Result<Image<'static>, String> {
+    #[cfg(windows)]
+    let target = unsafe {
+        let sm = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON,
+        );
+        if sm > 0 { sm as u32 } else { 32 }
+    };
+    #[cfg(not(windows))]
+    let target = 32u32;
+
+    load_theme_icon_for_size(theme, target)
 }
 
-/// Writes the theme's unique `.ico` file under `%APPDATA%\Vxray\icons\vxray-<theme>.ico`.
-/// Giving each theme its own filename ensures Windows Explorer never serves a stale cached icon.
+/// Writes the theme's unique multi-DPI `.ico` file under `%APPDATA%\Vxray\icons\vxray-<theme>-hd.ico`.
+/// Each theme has its own filename (and `-hd` suffix to bust any cached legacy 1-frame icon)
+/// so Windows Explorer always loads the exact native multi-DPI frames immediately.
 pub fn ensure_theme_ico_file(theme: &str) -> Result<PathBuf, String> {
     let id = normalize_theme_id(theme);
     let mut dir = dirs::config_dir().ok_or_else(|| "No config directory found".to_string())?;
@@ -86,8 +128,20 @@ pub fn ensure_theme_ico_file(theme: &str) -> Result<PathBuf, String> {
     dir.push("icons");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let ico_path = dir.join(format!("vxray-{}.ico", id));
-    let ico_bytes = build_ico_from_png(theme_icon_bytes(id));
+    // Clean up legacy single-resolution `vxray-<theme>.ico` files so only HD multi-DPI icons remain.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with("vxray-") && name.ends_with(".ico") && !name.ends_with("-hd.ico") {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+
+    let ico_path = dir.join(format!("vxray-{}-hd.ico", id));
+    let ico_bytes = theme_ico_bytes(id);
 
     let needs_write = match std::fs::read(&ico_path) {
         Ok(existing) => existing != ico_bytes,
@@ -95,10 +149,10 @@ pub fn ensure_theme_ico_file(theme: &str) -> Result<PathBuf, String> {
     };
 
     if needs_write {
-        let tmp_path = dir.join(format!("vxray-{}.ico.tmp", id));
-        std::fs::write(&tmp_path, &ico_bytes).map_err(|e| e.to_string())?;
+        let tmp_path = dir.join(format!("vxray-{}-hd.ico.tmp", id));
+        std::fs::write(&tmp_path, ico_bytes).map_err(|e| e.to_string())?;
         if let Err(_) = std::fs::rename(&tmp_path, &ico_path) {
-            let _ = std::fs::write(&ico_path, &ico_bytes);
+            let _ = std::fs::write(&ico_path, ico_bytes);
             let _ = std::fs::remove_file(&tmp_path);
         }
     }
@@ -106,19 +160,34 @@ pub fn ensure_theme_ico_file(theme: &str) -> Result<PathBuf, String> {
     Ok(ico_path)
 }
 
-/// Applies the active theme's custom V^X icon to:
-/// 1. Live main window (taskbar / Alt+Tab)
-/// 2. Live system tray icon (`main-tray`)
-/// 3. Windows Desktop, Start Menu, and Pinned Taskbar `.lnk` shortcuts (async background thread)
+/// Applies the active theme's native multi-DPI `V^X` icon to:
+/// 1. Live main window (Taskbar & Alt+Tab via Win32 `LoadImageW` at exact OS `SM_CXICON` / `SM_CXSMICON`)
+/// 2. Live system tray icon (`main-tray` at exact OS `SM_CXSMICON` DPI frame)
+/// 3. Windows Desktop, Start Menu, and Pinned Taskbar `.lnk` shortcuts (background thread)
 pub fn apply_theme_icon(app: &tauri::AppHandle, theme: &str) {
     let id = normalize_theme_id(theme);
 
-    if let Ok(icon) = load_theme_icon(id) {
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.set_icon(icon.clone());
+    #[cfg(windows)]
+    {
+        if let Ok(ico_path) = ensure_theme_ico_file(id) {
+            if let Some(main_win) = app.get_webview_window("main") {
+                win_shortcuts::apply_native_window_ico(&main_win, &ico_path);
+            }
         }
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(win_icon) = load_theme_icon_for_size(id, 128) {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_icon(win_icon);
+            }
+        }
+    }
+
+    if let Ok(tray_icon) = load_tray_theme_icon(id) {
         if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
-            let _ = tray.set_icon(Some(icon));
+            let _ = tray.set_icon(Some(tray_icon));
         }
     }
 
@@ -126,22 +195,37 @@ pub fn apply_theme_icon(app: &tauri::AppHandle, theme: &str) {
     {
         let theme_id = id.to_string();
         std::thread::spawn(move || {
-            sync_windows_shortcuts_for_theme(&theme_id);
+            win_shortcuts::sync_windows_shortcuts_for_theme(&theme_id);
         });
     }
 }
 
-/// Syncs Windows `.lnk` shortcuts on startup without re-calling `set_icon` (already set in setup).
-#[cfg(windows)]
-pub fn sync_shortcuts_in_background(theme: &str) {
-    let theme_id = normalize_theme_id(theme).to_string();
-    std::thread::spawn(move || {
-        sync_windows_shortcuts_for_theme(&theme_id);
-    });
-}
+/// Applies the startup window native multi-DPI `.ico` and syncs Windows shortcuts in the background.
+pub fn apply_startup_window_and_shortcuts(app: &tauri::AppHandle, theme: &str) {
+    let id = normalize_theme_id(theme);
 
-#[cfg(not(windows))]
-pub fn sync_shortcuts_in_background(_theme: &str) {}
+    #[cfg(windows)]
+    {
+        if let Ok(ico_path) = ensure_theme_ico_file(id) {
+            if let Some(main_win) = app.get_webview_window("main") {
+                win_shortcuts::apply_native_window_ico(&main_win, &ico_path);
+            }
+        }
+        let theme_id = id.to_string();
+        std::thread::spawn(move || {
+            win_shortcuts::sync_windows_shortcuts_for_theme(&theme_id);
+        });
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(win_icon) = load_theme_icon_for_size(id, 128) {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_icon(win_icon);
+            }
+        }
+    }
+}
 
 #[cfg(windows)]
 mod win_shortcuts {
@@ -157,10 +241,59 @@ mod win_shortcuts {
         COINIT_APARTMENTTHREADED,
     };
     use windows_sys::Win32::UI::Shell::{
-        SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
+        SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_IDLIST,
+        SHCNF_PATHW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_LOADFROMFILE, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
     };
 
     static SHORTCUT_SYNC_LOCK: Mutex<()> = Mutex::new(());
+    static ACTIVE_HICONS: Mutex<(isize, isize)> = Mutex::new((0, 0));
+
+    /// Loads exact OS-DPI `ICON_BIG` (Taskbar/Alt+Tab) and `ICON_SMALL` handles directly from our
+    /// 9-frame multi-resolution `.ico` file so Windows renders 1:1 native sharpness with zero blur.
+    pub(super) fn apply_native_window_ico(window: &tauri::WebviewWindow, ico_path: &Path) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let hwnd_raw = hwnd.0 as isize;
+        let wide = to_wide(ico_path.as_os_str());
+
+        unsafe {
+            let big_w = GetSystemMetrics(SM_CXICON).max(32);
+            let big_h = GetSystemMetrics(SM_CYICON).max(32);
+            let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+            let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+
+            let h_big = LoadImageW(0, wide.as_ptr(), IMAGE_ICON, big_w, big_h, LR_LOADFROMFILE) as isize;
+            let h_small = LoadImageW(0, wide.as_ptr(), IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE) as isize;
+
+            if h_big != 0 {
+                SendMessageW(hwnd_raw, WM_SETICON, ICON_BIG as usize, h_big);
+            }
+            if h_small != 0 {
+                SendMessageW(hwnd_raw, WM_SETICON, ICON_SMALL as usize, h_small);
+            }
+
+            if let Ok(mut prev) = ACTIVE_HICONS.lock() {
+                let (old_big, old_small) = *prev;
+                if h_big != 0 {
+                    prev.0 = h_big;
+                    if old_big != 0 {
+                        DestroyIcon(old_big);
+                    }
+                }
+                if h_small != 0 {
+                    prev.1 = h_small;
+                    if old_small != 0 {
+                        DestroyIcon(old_small);
+                    }
+                }
+            }
+        }
+    }
 
     const CLSID_SHELL_LINK: GUID = GUID {
         data1: 0x00021401,
@@ -294,7 +427,6 @@ mod win_shortcuts {
             let pf = pf_ptr as *mut IPersistFile;
 
             let res = (|| -> Result<bool, String> {
-                // First load read-only to inspect target & current icon cleanly (works even on read-only paths).
                 let hr_load = ((*(*pf).lp_vtbl).load)(pf, lnk_wide.as_ptr(), STGM_READ);
                 if hr_load < 0 {
                     return Ok(false);
@@ -330,7 +462,6 @@ mod win_shortcuts {
                     }
                 }
 
-                // Re-load read/write to persist the updated icon path safely.
                 let hr_rw = ((*(*pf).lp_vtbl).load)(pf, lnk_wide.as_ptr(), STGM_READWRITE);
                 if hr_rw < 0 {
                     return Ok(false);
@@ -365,7 +496,6 @@ mod win_shortcuts {
             }
         };
 
-        // 1. Active Desktop (SHGetKnownFolderPath via dirs::desktop_dir — covers OneDrive Desktop!)
         if let Some(d) = dirs::desktop_dir() {
             push_dir(d);
         }
@@ -378,13 +508,11 @@ mod win_shortcuts {
             push_dir(PathBuf::from(public).join("Desktop"));
         }
 
-        // 2. Start Menu (User & Common)
         if let Ok(appdata) = std::env::var("APPDATA") {
             let ap = PathBuf::from(&appdata);
             let sm = ap.join("Microsoft").join("Windows").join("Start Menu").join("Programs");
             push_dir(sm.join("Vxray"));
             push_dir(sm);
-            // 3. Pinned Taskbar shortcuts
             push_dir(
                 ap.join("Microsoft")
                     .join("Internet Explorer")
@@ -424,7 +552,8 @@ mod win_shortcuts {
             let hr_init = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
             let must_uninit = hr_init >= 0;
 
-            let mut updated_paths: Vec<PathBuf> = Vec::new();
+            let mut updated_dirs: HashSet<PathBuf> = HashSet::new();
+            let mut any_updated = false;
             for dir in collect_shortcut_dirs() {
                 let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
@@ -449,12 +578,25 @@ mod win_shortcuts {
                             wide.as_ptr() as *const c_void,
                             std::ptr::null(),
                         );
-                        updated_paths.push(path);
+                        if let Some(parent) = path.parent() {
+                            updated_dirs.insert(parent.to_path_buf());
+                        }
+                        any_updated = true;
                     }
                 }
             }
 
-            if !updated_paths.is_empty() {
+            for dir in &updated_dirs {
+                let wide_dir = to_wide(dir.as_os_str());
+                SHChangeNotify(
+                    SHCNE_UPDATEDIR as i32,
+                    SHCNF_PATHW,
+                    wide_dir.as_ptr() as *const c_void,
+                    std::ptr::null(),
+                );
+            }
+
+            if any_updated {
                 SHChangeNotify(
                     SHCNE_ASSOCCHANGED as i32,
                     SHCNF_IDLIST,
@@ -561,35 +703,24 @@ mod win_shortcuts {
     }
 }
 
-#[cfg(windows)]
-use win_shortcuts::sync_windows_shortcuts_for_theme;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn all_fifteen_theme_icons_decode_as_valid_128x128_rgba() {
+    fn all_fifteen_multi_dpi_icos_have_nine_clean_png_frames() {
         assert_eq!(VALID_THEMES.len(), 15);
         for &id in VALID_THEMES {
-            let img = load_theme_icon(id).unwrap_or_else(|e| panic!("{} failed: {}", id, e));
-            assert_eq!(img.width(), 128, "width mismatch for {}", id);
-            assert_eq!(img.height(), 128, "height mismatch for {}", id);
-            assert_eq!(img.rgba().len(), 128 * 128 * 4, "rgba len mismatch for {}", id);
-        }
-    }
-
-    #[test]
-    fn build_ico_from_png_produces_valid_vista_png_ico_container() {
-        for &id in VALID_THEMES {
-            let png = theme_icon_bytes(id);
-            let ico = build_ico_from_png(png);
-            assert_eq!(&ico[0..6], &[0, 0, 1, 0, 1, 0]);
-            assert_eq!(ico[6], 128);
-            assert_eq!(ico[7], 128);
-            assert_eq!(u32::from_le_bytes([ico[14], ico[15], ico[16], ico[17]]) as usize, png.len());
-            assert_eq!(u32::from_le_bytes([ico[18], ico[19], ico[20], ico[21]]), 22);
-            assert_eq!(&ico[22..30], b"\x89PNG\r\n\x1a\n");
+            let ico = theme_ico_bytes(id);
+            assert_eq!(&ico[0..4], &[0, 0, 1, 0], "bad ICO header for {}", id);
+            let count = u16::from_le_bytes([ico[4], ico[5]]);
+            assert_eq!(count, 9, "expected 9 DPI frames for {}", id);
+            for sz in [16u32, 20, 24, 32, 48, 128, 256] {
+                let img = load_theme_icon_for_size(id, sz)
+                    .unwrap_or_else(|e| panic!("{} @ {}px failed: {}", id, sz, e));
+                assert_eq!(img.width(), sz, "width mismatch for {} @ {}", id, sz);
+                assert_eq!(img.height(), sz, "height mismatch for {} @ {}", id, sz);
+            }
         }
     }
 
@@ -613,19 +744,18 @@ mod tests {
         let other_lnk = tmp.join("Other.lnk");
         let fake_vx_exe = tmp.join("vxray-rust.exe");
         let fake_other_exe = tmp.join("notepad.exe");
-        let old_ico = tmp.join("vxray-dark.ico");
-        let new_ico = tmp.join("vxray-petrol.ico");
+        let old_ico = tmp.join("vxray-dark-hd.ico");
+        let new_ico = tmp.join("vxray-petrol-hd.ico");
         let _ = std::fs::write(&fake_vx_exe, b"");
         let _ = std::fs::write(&fake_other_exe, b"");
-        let _ = std::fs::write(&old_ico, build_ico_from_png(theme_icon_bytes("dark")));
-        let _ = std::fs::write(&new_ico, build_ico_from_png(theme_icon_bytes("petrol")));
+        let _ = std::fs::write(&old_ico, theme_ico_bytes("dark"));
+        let _ = std::fs::write(&new_ico, theme_ico_bytes("petrol"));
 
         unsafe {
             let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
             win_shortcuts::create_test_shortcut(&vx_lnk, &fake_vx_exe, &old_ico).expect("create vx lnk");
             win_shortcuts::create_test_shortcut(&other_lnk, &fake_other_exe, &old_ico).expect("create other lnk");
 
-            // 1. Vxray shortcut should update from dark -> petrol
             let changed = win_shortcuts::update_shortcut_icon_at_path(&vx_lnk, &new_ico, "", true)
                 .expect("update vx lnk");
             assert!(changed, "expected Vxray.lnk icon to update");
@@ -635,12 +765,10 @@ mod tests {
             assert!(icon.eq_ignore_ascii_case(&new_ico.to_string_lossy()));
             assert_eq!(idx, 0);
 
-            // 2. Second run on same theme must be an idempotent no-op (no desktop blink!)
             let changed_again = win_shortcuts::update_shortcut_icon_at_path(&vx_lnk, &new_ico, "", true)
                 .expect("idempotent check");
             assert!(!changed_again, "expected identical icon to skip write");
 
-            // 3. Unrelated shortcut must NEVER be modified
             let other_changed = win_shortcuts::update_shortcut_icon_at_path(&other_lnk, &new_ico, "", true)
                 .expect("unrelated check");
             assert!(!other_changed, "must never modify non-Vxray shortcuts");

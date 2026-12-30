@@ -80,10 +80,10 @@ function buildThemeIconSvg(t) {
     `<linearGradient id="${uid}-bg" x1="10%" y1="6%" x2="90%" y2="94%">${stops}</linearGradient>` +
     `<linearGradient id="${uid}-fg" x1="20%" y1="15%" x2="80%" y2="85%"><stop offset="0%" stop-color="${t.iconFg1}"/><stop offset="100%" stop-color="${t.iconFg2}"/></linearGradient>` +
     `</defs>` +
-    `<rect x="2" y="2" width="96" height="96" rx="24" fill="url(#${uid}-bg)" stroke="${t.iconRim}" stroke-width="2.2"/>` +
+    `<rect x="0" y="0" width="100" height="100" rx="23.5" fill="url(#${uid}-bg)"/>` +
     `<g fill="url(#${uid}-fg)">` +
-    `<polygon points="17.5,29 29.8,29 41.5,59.5 53.2,29 64.8,29 45.8,74 37.2,74"/>` +
-    `<polygon points="70.5,29 75,29 78.4,34.4 81.8,29 86.3,29 80.7,37.4 86.7,46 82.2,46 78.4,40.3 74.6,46 70.1,46 76.1,37.4"/>` +
+    `<polygon points="18.5,28.5 30.8,28.5 42.6,59.5 54.4,28.5 66.2,28.5 46.9,74.5 38.3,74.5"/>` +
+    `<polygon points="70.5,28.5 75.2,28.5 78.7,34 82.2,28.5 86.9,28.5 81.1,37.2 87.3,46.2 82.6,46.2 78.7,40.3 74.8,46.2 70.1,46.2 76.3,37.2"/>` +
     `</g></svg>`;
 }
 

@@ -1746,7 +1746,7 @@ html[lang="fa"] .help-modal-body .help-rtl {
   transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 
-/* Sleek left architectural rail indicator (centered top shade removed for a cleaner header surface) */
+/* Sleek left architectural rail indicator (clean at rest; illuminates gently on hover) */
 .group-header::after {
   content: '';
   position: absolute;
@@ -1757,9 +1757,9 @@ html[lang="fa"] .help-modal-body .help-rtl {
   border-radius: 0 3px 3px 0;
   background: var(--solid);
   pointer-events: none;
-  opacity: 0.24;
-  transform: translateY(-50%) scaleY(0.72);
-  transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.35);
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
 }
 
 /* Subscription Announcement Drawer Assembly (Zabooneh mechanism) */
@@ -8331,21 +8331,44 @@ html[data-rtl="true"] .layout-option-meta {
    ===================================================================== */
 
 /* ---- Mode 1: Comfortable (Classic spacious plates) ---- */
+html[data-server-layout="comfortable"] .group-header {
+  padding: 15px 18px;
+  border-radius: 15px;
+}
+
+html[data-server-layout="comfortable"] .subscription-zabooneh-wrapper {
+  padding-left: 16px;
+  margin-bottom: 4px;
+}
+
+html[data-server-layout="comfortable"] .subscription-zabooneh {
+  padding: 3px 11px 3.5px 10px;
+  font-size: 10.5px;
+  gap: 6px;
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+}
+
+html[data-server-layout="comfortable"] .ann-tab-icon svg {
+  width: 11px;
+  height: 11px;
+}
+
 html[data-server-layout="comfortable"] .group-servers {
-  padding: 6px 3px 3px 3px;
+  padding: 7px 0 3px 0;
 }
 
 html[data-server-layout="comfortable"] .server-item {
-  height: 50px;
-  padding: 0 14px;
-  border-radius: 12px;
-  margin-bottom: 6px;
-  gap: 13px;
-  contain-intrinsic-size: auto 50px;
+  height: 54px;
+  padding: 0 16px;
+  border-radius: 13px;
+  margin-bottom: 7px;
+  gap: 14px;
+  contain-intrinsic-size: auto 54px;
 }
 
 html[data-server-layout="comfortable"] .server-item::after {
-  height: 20px;
+  height: 22px;
 }
 
 html[data-server-layout="comfortable"] .server-flag {
